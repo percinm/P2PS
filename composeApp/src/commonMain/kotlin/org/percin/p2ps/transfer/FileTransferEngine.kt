@@ -61,6 +61,12 @@ fun Throwable.rootCauseMessage(): String {
     return parts.distinct().joinToString("\n↳ ")
 }
 
+/** Kimliği ekler, [max] aşılınca en eskileri atar. */
+internal fun Set<String>.plusRecent(id: String, max: Int): Set<String> {
+    val all = this + id
+    return if (all.size > max) all.drop(all.size - max).toSet() else all
+}
+
 class TransferRejectedException(reason: String?) :
     Exception("Karşı taraf reddetti: ${reason ?: "neden belirtilmedi"}")
 
@@ -504,8 +510,6 @@ class FileTransferEngine(
 
     private suspend fun openSession(basePath: Path, meta: FileMetadata, batch: IncomingBatch?): TransferStartResponse {
         return try {
-            val target = chooseTarget(basePath, meta)
-            val session = ReceiverSession("trx_" + newToken(), meta, target, fileSystem, batch)
             var done: TransferState? = null
 
             val res = sessionMutex.withLock {
@@ -513,6 +517,8 @@ class FileTransferEngine(
                 if (activeSessions.size >= MAX_SESSIONS) {
                     return@withLock reject("Çok fazla eşzamanlı transfer var")
                 }
+                val target = chooseTarget(basePath, meta)
+                val session = ReceiverSession("trx_" + newToken(), meta, target, fileSystem, batch)
                 // Aynı hedefe yazan eski oturum varsa kapat (devam etme senaryosu).
                 activeSessions.values.filter { it.targetPath == target }.forEach {
                     closeLocked(it)
@@ -522,11 +528,11 @@ class FileTransferEngine(
                     // Sıfır baytlık dosya ya da önceki denemede tüm parçalar gelmiş.
                     session.finish()
                     partials.remove(target)
-                    completedSessions.add(session.sessionId)
+                    rememberCompletedLocked(session.sessionId)
                     done = if (batch == null) TransferState(1f, 0L, 0L) else fileDoneLocked(batch, meta.totalSize)
                 } else {
                     activeSessions[session.sessionId] = session
-                    if (meta.totalSize >= ReceiverSession.SYNC_BYTES) partials.add(target)
+                    if (!session.isSmall) partials.add(target)
                     if (batch == null) {
                         activeReceiveSessionId.value = session.sessionId
                         watchIdle(session)
@@ -550,7 +556,13 @@ class FileTransferEngine(
         session.finish()
         partials.remove(session.targetPath)
         activeSessions.remove(session.sessionId)
-        completedSessions.add(session.sessionId)
+        rememberCompletedLocked(session.sessionId)
+    }
+
+    /** [sessionMutex] altında çağrılır. Yalnızca geç gelen tekrar parçalar için gerekir; en eskiler unutulur. */
+    private fun rememberCompletedLocked(sessionId: String) {
+        completedSessions.add(sessionId)
+        if (completedSessions.size > MAX_REMEMBERED) completedSessions.remove(completedSessions.first())
     }
 
     /** [sessionMutex] altında çağrılır. Listenin son dosyasıysa bitiş durumunu döner. */
@@ -608,7 +620,10 @@ class FileTransferEngine(
             }
             val err = e.rootCauseMessage()
             // Paralel parçaların yalnızca ilki hatayı bildirir; diğerleri de göndericiye aynı nedeni söyler.
-            sessionMutex.withLock { if (sessionId in activeSessions) failedSessions[sessionId] = err }
+            sessionMutex.withLock {
+                if (sessionId in activeSessions) failedSessions[sessionId] = err
+                if (failedSessions.size > MAX_REMEMBERED) failedSessions.remove(failedSessions.keys.first())
+            }
             if ((if (batch != null) endBatch(batch.id) else removeSession(sessionId)) != null) {
                 emitFailure(err)
             }
@@ -655,7 +670,7 @@ class FileTransferEngine(
 
     /** Alıcı kullanıcısı transferi iptal etti ([id] oturum ya da toplu aktarım). Meta kalır; sonra devam edilebilir. */
     fun cancelTransfer(id: String) {
-        cancelledByReceiver.update { it + id }
+        cancelledByReceiver.update { it.plusRecent(id, MAX_REMEMBERED) }
         scope.launch {
             if (endBatch(id, byReceiver = true) == null) removeSession(id)
         }
@@ -686,7 +701,7 @@ class FileTransferEngine(
         val batch = sessionMutex.withLock {
             batches.remove(batchId)?.also { b ->
                 b.session?.let { s ->
-                    if (byReceiver) cancelledByReceiver.update { it + s.sessionId }
+                    if (byReceiver) cancelledByReceiver.update { it.plusRecent(s.sessionId, MAX_REMEMBERED) }
                     closeLocked(s)
                 }
             }
@@ -724,8 +739,13 @@ class FileTransferEngine(
     /**
      * Hedef dosya adını seçer: boşsa kullan; aynı dosyanın yarım kalmış hali varsa ona devam et;
      * aksi halde var olan bir dosyanın üzerine yazmamak için "ad (1).uzantı" dene.
+     * [sessionMutex] altında çağrılır: şu an alınan küçük dosyaların diskte kaydı yoktur, oturumlara da bakılır.
      */
     private fun chooseTarget(base: Path, meta: FileMetadata): Path = freeName(base) { path ->
+        val active = activeSessions.values.firstOrNull { it.targetPath == path }?.metadata
+        if (active != null) {
+            return@freeName active.id == meta.id && active.totalSize == meta.totalSize && active.chunkSize == meta.chunkSize
+        }
         val saved = PartialMeta.read(fileSystem, metaPathFor(path))
         val taken = fileSystem.exists(path)
         val partExists = fileSystem.exists(partPathFor(path))
@@ -740,6 +760,8 @@ class FileTransferEngine(
         const val CONCURRENCY = 4
         const val MAX_ATTEMPTS = 3
         const val MAX_SESSIONS = 16
+        /** Bitmiş / iptal edilmiş oturumlardan kaçının kimliği hatırlanır. */
+        const val MAX_REMEMBERED = 1_000
         const val SAMPLE = 64L * 1024
         const val CANCELLED_BY_RECEIVER = "Alıcı transferi iptal etti"
         const val SENDER_SILENT = "Gönderici yanıt vermiyor. Dosya yeniden gönderilirse kaldığı yerden devam eder."

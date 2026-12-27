@@ -121,6 +121,11 @@ internal fun StatusNotice(status: String, detail: String?) =
     Notice(plainStatus(status), detail, isError = status.startsWith("❌"))
 
 /** Yuvarlak köşeli zemin üstünde büyük simge. */
+/** Trafik şifrelenmediği için gönderme, onay ve ayarlar ekranlarında gösterilir. */
+@Composable
+internal fun SharedNetworkWarning(modifier: Modifier = Modifier) =
+    Body("Dosyalar şifrelenmeden gider. Kafe, otel, okul gibi ortak ağlarda kullanmayın.", modifier, size = 14.sp)
+
 @Composable
 internal fun IconTile(icon: ImageVector, size: Dp, corner: Dp, iconSize: Dp, container: Color = P2PColors.Lime, tint: Color = P2PColors.OnLime) {
     Box(Modifier.size(size).background(container, RoundedCornerShape(corner)), contentAlignment = Alignment.Center) {

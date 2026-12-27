@@ -8,12 +8,13 @@ import okio.Path.Companion.toPath
 import org.percin.p2ps.model.FileMetadata
 import org.percin.p2ps.network.sharedJson
 
-private const val META_SUFFIX = ".p2p.meta"
+internal const val META_SUFFIX = ".p2p.meta"
+internal const val PART_SUFFIX = ".p2ppart"
 
 internal fun metaPathFor(target: Path): Path = target.parent!! / (target.name + META_SUFFIX)
 
 /** Dosya tamamlanana kadar bu adla durur; gerçek adını ancak bitince alır. */
-internal fun partPathFor(target: Path): Path = target.parent!! / "${target.name}.p2ppart"
+internal fun partPathFor(target: Path): Path = target.parent!! / (target.name + PART_SUFFIX)
 
 /** `.p2p.meta` içeriği: hangi dosyanın hangi parçaları diskte. */
 internal class PartialMeta(

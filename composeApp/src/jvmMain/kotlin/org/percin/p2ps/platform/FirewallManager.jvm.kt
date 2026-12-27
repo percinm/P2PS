@@ -3,7 +3,7 @@ package org.percin.p2ps.platform
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.percin.p2ps.P2PConfig
-import java.io.File
+import java.util.Base64
 
 private const val RULE_TCP = "P2PS_TCP_LAN"
 private const val RULE_UDP = "P2PS_UDP_LAN"
@@ -32,26 +32,36 @@ actual suspend fun isFirewallRuleInstalled(): Boolean = withContext(Dispatchers.
     ruleExists(RULE_TCP) && ruleExists(RULE_UDP)
 }
 
+/**
+ * Yönetici olarak çalışacak komutlar. netsh tam yoluyla çağrılır ve modül yükleten cmdlet kullanılmaz;
+ * böylece kullanıcının PATH / PSModulePath ayarı yetkili sürece başka bir kod sokamaz.
+ */
+internal fun firewallScript(): String {
+    val names = (LEGACY_RULES + RULE_TCP + RULE_UDP).joinToString(",") { "'$it'" }
+    fun add(rule: String, protocol: String, port: Int) =
+        "& \$n advfirewall firewall add rule name=$rule dir=in action=allow protocol=$protocol localport=$port remoteip=localsubnet profile=any"
+    return listOf(
+        "\$n=[Environment]::SystemDirectory+'\\netsh.exe'",
+        "foreach(\$r in $names){& \$n advfirewall firewall delete rule \"name=\$r\"}",
+        add(RULE_TCP, "TCP", P2PConfig.HTTP_PORT),
+        add(RULE_UDP, "UDP", P2PConfig.DISCOVERY_PORT)
+    ).joinToString("\n")
+}
+
+/**
+ * Tek UAC penceresi açan komut. Betik diske yazılmaz, komut satırında taşınır: geçici dosya olsaydı kullanıcı
+ * izin verene kadar başka bir program içeriğini değiştirip yönetici yetkisi kazanabilirdi.
+ */
+internal fun firewallLauncher(): String {
+    val encoded = Base64.getEncoder().encodeToString(firewallScript().toByteArray(Charsets.UTF_16LE))
+    return "Start-Process -FilePath ([Environment]::SystemDirectory+'\\WindowsPowerShell\\v1.0\\powershell.exe') " +
+        "-Verb RunAs -Wait -WindowStyle Hidden -ArgumentList '-NoProfile','-NonInteractive','-EncodedCommand','$encoded'"
+}
+
 actual fun installFirewallRules() {
     if (!isWindows()) return
     try {
-        val script = File.createTempFile("p2ps_fw_", ".ps1")
-        script.deleteOnExit()
-        script.writeText(buildString {
-            for (legacy in LEGACY_RULES) {
-                appendLine("netsh advfirewall firewall delete rule name=\"$legacy\" | Out-Null")
-            }
-            appendLine("netsh advfirewall firewall delete rule name=\"$RULE_TCP\" | Out-Null")
-            appendLine("netsh advfirewall firewall delete rule name=\"$RULE_UDP\" | Out-Null")
-            appendLine("netsh advfirewall firewall add rule name=\"$RULE_TCP\" dir=in action=allow protocol=TCP localport=${P2PConfig.HTTP_PORT} remoteip=localsubnet profile=any")
-            appendLine("netsh advfirewall firewall add rule name=\"$RULE_UDP\" dir=in action=allow protocol=UDP localport=${P2PConfig.DISCOVERY_PORT} remoteip=localsubnet profile=any")
-        })
-
-        // Tek UAC penceresiyle yönetici olarak çalıştır. Yol tek tırnak içinde verilir.
-        val path = script.absolutePath.replace("'", "''")
-        val inner = "Start-Process powershell -Verb RunAs -Wait -WindowStyle Hidden " +
-            "-ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','$path'"
-        ProcessBuilder("powershell", "-NoProfile", "-Command", inner).start()
+        ProcessBuilder("powershell", "-NoProfile", "-Command", firewallLauncher()).start()
     } catch (e: Exception) {
         e.printStackTrace()
     }

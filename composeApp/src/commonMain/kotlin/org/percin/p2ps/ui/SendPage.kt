@@ -104,6 +104,7 @@ private fun SendButton(state: SendUiState, onSend: () -> Unit) {
         state.selectedPeer == null -> "Cihaz seçin"
         else -> "Gönder"
     }
+    SharedNetworkWarning(Modifier.padding(start = 4.dp, top = 12.dp))
     BigButton(
         label, onSend, Modifier.fillMaxWidth().padding(top = 12.dp),
         enabled = !state.isScanning && state.selection != null && state.selectedPeer != null

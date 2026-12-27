@@ -185,6 +185,7 @@ internal fun IncomingRequestScreen(
                             }
                         }
                         Body("Yalnızca tanıdığınız cihazlardan gelen dosyaları kabul edin.")
+                        SharedNetworkWarning()
                         if (many) Title("Dosyalar", size = 20.sp)
                     }
                 }

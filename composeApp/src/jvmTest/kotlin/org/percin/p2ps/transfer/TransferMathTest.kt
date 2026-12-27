@@ -39,6 +39,14 @@ class TransferMathTest {
     }
 
     @Test
+    fun sanitizerRenamesOwnHelperFiles() {
+        assertEquals("a.pdf.p2p.meta_", PathSanitizer.safeRelativePath("a.pdf.p2p.meta", null))
+        assertEquals("x/a.P2P.Meta_", PathSanitizer.safeRelativePath("a", "x/a.P2P.Meta. "))
+        assertEquals("a.p2ppart_/b", PathSanitizer.safeRelativePath("b", "a.p2ppart/b"))
+        assertEquals("a.meta", PathSanitizer.safeRelativePath("a.meta", null))
+    }
+
+    @Test
     fun metadataValidation() {
         val ok = testMetadata(testContent())
         assertNull(validateMetadata(ok))

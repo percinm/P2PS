@@ -44,9 +44,17 @@ class PendingTransferStore(private val settings: SettingsManager) {
 
     fun all(): List<PendingTransfer> {
         val raw = settings.getPendingTransfersJson() ?: return emptyList()
+        val sent = sentMap()
         return runCatching { sharedJson.decodeFromString<List<PendingTransfer>>(raw) }
             .getOrDefault(emptyList())
+            .map { it.copy(sentBytes = sent[sentKey(it.fileId, it.peerId)] ?: it.sentBytes) }
     }
+
+    private fun sentKey(fileId: String, peerId: String) = "$fileId|$peerId"
+
+    private fun sentMap(): Map<String, Long> =
+        runCatching { sharedJson.decodeFromString<Map<String, Long>>(settings.getPendingSentJson() ?: "{}") }
+            .getOrDefault(emptyMap())
 
     fun find(fileId: String, peerId: String): PendingTransfer? = all().firstOrNull { it.isFor(fileId, peerId) }
 
@@ -56,10 +64,14 @@ class PendingTransferStore(private val settings: SettingsManager) {
         save(list)
     }
 
-    /** Kayıt hâlâ listedeyse giden baytı günceller. */
+    /**
+     * Kayıt hâlâ listedeyse giden baytı günceller. Aktarım boyunca birkaç saniyede bir çağrılır; binlerce
+     * dosyalık listeyi okuyup yeniden yazmaz.
+     */
     fun updateSent(fileId: String, peerId: String, bytes: Long) {
-        if (find(fileId, peerId) == null) return
-        save(all().map { if (it.isFor(fileId, peerId)) it.copy(sentBytes = bytes) else it })
+        val key = sentKey(fileId, peerId)
+        val sent = sentMap()
+        if (key in sent) settings.setPendingSentJson(sharedJson.encodeToString(sent + (key to bytes)))
     }
 
     fun remove(fileId: String, peerId: String) {
@@ -70,6 +82,7 @@ class PendingTransferStore(private val settings: SettingsManager) {
 
     private fun save(list: List<PendingTransfer>) {
         settings.setPendingTransfersJson(sharedJson.encodeToString(list))
+        settings.setPendingSentJson(sharedJson.encodeToString(list.associate { sentKey(it.fileId, it.peerId) to it.sentBytes }))
     }
 
     private companion object {

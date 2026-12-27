@@ -30,7 +30,7 @@ class PartialFilesTest : TransferPairTest() {
         val sid = half("Klasör/dosya.bin")
         receiver.refreshPartials(out.path)
         assertEquals(emptyList(), receiver.partialFiles.value)            // sürerken listelenmez
-        assertEquals(listOf("dosya.bin.p2p.meta", "dosya.bin.p2ppart"), names())
+        assertEquals(listOf("dosya.bin.p2ppart"), names())                // küçük dosyanın kaydı ancak yarım kalınca yazılır
         receiver.cancelTransfer(sid)
         until("liste") { receiver.partialFiles.value.size == 1 }
         val p = receiver.partialFiles.value.single()
@@ -59,6 +59,35 @@ class PartialFilesTest : TransferPairTest() {
     fun activeTransferCannotBeDeleted() = run {
         half()
         receiver.deletePartial(PartialFile(File(out, "dosya.bin").path, "dosya.bin", 1, 1, 1))
+        assertEquals(listOf("dosya.bin.p2ppart"), names())
+    }
+
+    /** Sahte "eski sürüm" kaydı gönderip var olan dosyanın üzerine yazdırma denemesi. */
+    @Test
+    fun forgedMetaCannotOverwriteExistingFile() = run {
+        File(out, "dosya.bin").writeText("benim")
+        val m = testMetadata(content)
+        val forged = "P2PMETA2\n${m.id}\n${m.totalSize}\n${m.chunkSize}\n".toByteArray()
+        val f = receiver.acceptTransfer(TransferStartRequest("sender", testMetadata(forged, "f0", "dosya.bin.p2p.meta")), out.path)
+        assertTrue(receiver.receiveChunk(f.sessionId, 0, forged, sha(forged)).success)
+        val r = receiver.acceptTransfer(req(), out.path)
+        for (i in 0..2) assertTrue(receiver.receiveChunk(r.sessionId, i, chunkOf(content, i), sha(chunkOf(content, i))).success)
+        assertEquals("benim", File(out, "dosya.bin").readText())
+        assertContentEquals(content, File(out, "dosya (1).bin").readBytes())
+    }
+
+    /** Aynı anda gelen, aynı adlı iki farklı küçük dosya birbirine karışmaz. */
+    @Test
+    fun sameNameInParallelGetsItsOwnFile() = run {
+        val other = ByteArray(content.size) { 5 }
+        val a = receiver.acceptTransfer(req(), out.path)
+        val b = receiver.acceptTransfer(TransferStartRequest("sender", testMetadata(other, "bbb222")), out.path)
+        for (i in 0..2) {
+            assertTrue(receiver.receiveChunk(a.sessionId, i, chunkOf(content, i), sha(chunkOf(content, i))).success)
+            assertTrue(receiver.receiveChunk(b.sessionId, i, chunkOf(other, i), sha(chunkOf(other, i))).success)
+        }
+        assertContentEquals(content, File(out, "dosya.bin").readBytes())
+        assertContentEquals(other, File(out, "dosya (1).bin").readBytes())
         assertEquals(2, names().size)
     }
 

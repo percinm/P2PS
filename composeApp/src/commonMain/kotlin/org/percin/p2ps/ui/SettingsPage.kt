@@ -76,7 +76,7 @@ internal fun SettingsPage(settings: SettingsManager) {
                 Input(code, { code = it; saved = false }, Modifier.fillMaxWidth(), placeholder = "Kod yok")
             }
 
-            Body("Dosyalar ağda şifrelenmeden gönderilir. P2PS'yi yalnızca güvendiğiniz ağlarda kullanın.")
+            SharedNetworkWarning()
 
             BigButton(if (saved) "Kaydedildi" else "Kaydet", {
                 settings.setPairingCode(code.trim())

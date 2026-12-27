@@ -97,6 +97,33 @@ class ReceiverSessionTest {
         s2.close()
     }
 
+    /** Dosya kısalmışsa yalnızca dışarıda kalan parçalar düşer ve aktarım doğru tamamlanır. */
+    @Test
+    fun resumeDropsOnlyChunksBeyondTruncatedEnd() = runBlocking {
+        val dir = newTempDir()
+        val content = testContent(5 * 1024 * 1024)       // 320 parça
+        val s1 = session(dir, content)
+        s1.open()
+        for (i in (0 until 300).reversed()) s1.write(i, chunkOf(content, i), sha(chunkOf(content, i)))
+        s1.close()
+        RandomAccessFile((dir / "dosya.bin.p2ppart").toFile(), "rw").use { it.setLength(100 * TEST_CHUNK + 1) }
+
+        val s2 = session(dir, content)
+        s2.open()
+        assertEquals((0 until 100).toList(), s2.snapshot())
+        assertEquals(100 * TEST_CHUNK, s2.receivedBytes)
+        for (i in 100 until 320) s2.write(i, chunkOf(content, i), sha(chunkOf(content, i)))
+        s2.finish()
+        assertContentEquals(content, fs.read(dir / "dosya.bin") { readByteArray() })
+    }
+
+    @Test
+    fun rememberedIdsAreBounded() {
+        var ids = emptySet<String>()
+        for (i in 1..5) ids = ids.plusRecent("$i", 3)
+        assertEquals(listOf("3", "4", "5"), ids.toList())
+    }
+
     @Test
     fun metaOfDifferentFileIsIgnored() = runBlocking {
         val dir = newTempDir()
@@ -112,19 +139,37 @@ class ReceiverSessionTest {
         s2.close()
     }
 
+    /** Kayıtsız kapanan küçük dosya artık bırakmaz; başka dosyadan kalan kayıt da yeni veriyle eşleşmez. */
+    @Test
+    fun smallFileLeavesNoStrayFiles() = runBlocking {
+        val dir = newTempDir()
+        val content = testContent()
+        val old = session(dir, content, id = "aaaa1111")
+        old.open()
+        old.write(0, chunkOf(content, 0), sha(chunkOf(content, 0)))
+        old.close()
+        assertTrue(fs.exists(dir / "dosya.bin.p2p.meta"))
+
+        val s = session(dir, content, id = "bbbb2222")
+        s.open()
+        assertFalse(fs.exists(dir / "dosya.bin.p2p.meta"))
+        s.close()
+        assertEquals(emptyList(), fs.list(dir))
+    }
+
     @Test
     fun metaIsWrittenInBatchesAndParallelWritesAreIntact() = runBlocking {
         val dir = newTempDir()
-        val content = testContent(5 * 1024 * 1024)       // 320 parça; toplu yazma sınırı 4 MB = 256 parça
+        val content = testContent(17 * 1024 * 1024)      // 1088 parça; toplu yazma sınırı 16 MB = 1024 parça
         fun recorded() = fs.read(dir / "dosya.bin.p2p.meta") { readUtf8() }.trim().lines().size - 4
         val s = session(dir, content)
         s.open()
-        for (i in 0 until 255) s.write(i, chunkOf(content, i), sha(chunkOf(content, i)))
+        for (i in 0 until 1023) s.write(i, chunkOf(content, i), sha(chunkOf(content, i)))
         assertEquals(0, recorded())
-        s.write(255, chunkOf(content, 255), sha(chunkOf(content, 255)))
-        assertEquals(256, recorded())
+        s.write(1023, chunkOf(content, 1023), sha(chunkOf(content, 1023)))
+        assertEquals(1024, recorded())
 
-        val done = (256 until 320).map { i ->
+        val done = (1024 until 1088).map { i ->
             async(Dispatchers.Default) { s.write(i, chunkOf(content, i), sha(chunkOf(content, i))).complete }
         }.awaitAll()
         assertEquals(1, done.count { it })

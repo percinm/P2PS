@@ -30,6 +30,10 @@ internal class ChunkRejectedException(message: String) : Exception(message)
  * Böylece uygulama çökse bile meta dosyasında yazılmamış parça bulunmaz; kalan şüpheyi
  * (son birkaç parça) açılışta hash ile yeniden doğrulayarak gideririz.
  *
+ * [SMALL_FILE_BYTES] altındaki dosyalarda aktarım sürerken ne flush yapılır ne meta tutulur (binlerce küçük
+ * dosyada asıl süre buna gidiyordu); meta yalnızca dosya yarım kapanırsa yazılır. Uygulama çökerse
+ * böyle bir dosya baştan gönderilir.
+ *
  * Dosya bitene kadar [partPath] adıyla durur, [finish] ile [targetPath] adını alır.
  *
  * Meta biçimi:
@@ -54,6 +58,9 @@ internal class ReceiverSession(
     /** Dosyaya yazılmış ama henüz flush edilip meta'ya eklenmemiş parçalar. */
     private val unsynced = ArrayList<Int>()
     private var unsyncedBytes = 0L
+
+    val isSmall: Boolean = metadata.totalSize < SMALL_FILE_BYTES
+    private var metaWritten = false
 
     private val clock = TimeSource.Monotonic.markNow()
     private var lastEmitMs = 0L
@@ -83,8 +90,10 @@ internal class ReceiverSession(
         try {
             if (hashes.isEmpty()) {
                 h.resize(0)            // yeni transfer: eski artıkları at
-                writeFreshMeta()
+                // Küçük dosyada başka dosyadan kalma kayıt da silinir; yoksa bu veriyle eşleştirilebilirdi.
+                if (isSmall) fileSystem.delete(metaPath) else writeFreshMeta()
             } else {
+                metaWritten = true
                 verifyTail(h)
             }
         } catch (e: Exception) {
@@ -127,7 +136,7 @@ internal class ReceiverSession(
         }
 
         val complete = hashes.size == metadata.totalChunks
-        if (complete || unsyncedBytes >= SYNC_BYTES) sync(h)
+        if (!isSmall && (complete || unsyncedBytes >= SYNC_BYTES)) sync(h)
         val now = clock.elapsedNow().inWholeMilliseconds
         var emit = complete
         var speed = 0L
@@ -145,11 +154,16 @@ internal class ReceiverSession(
 
     /** Bütün parçalar geldi: dosyaya gerçek adını verir. Hata olursa meta kalır, yeniden denenebilir. */
     suspend fun finish(): Path = mutex.withLock {
-        handle?.let { sync(it) }
+        if (isSmall) unsynced.clear() else handle?.let { sync(it) }
         closeInternal()
-        val name = freeName(targetPath) { !fileSystem.exists(it) }   // bu arada aynı adda dosya oluşmuş olabilir
-        fileSystem.atomicMove(partPath, name)
-        try { fileSystem.delete(metaPath) } catch (_: Exception) { }
+        val name = try {
+            freeName(targetPath) { !fileSystem.exists(it) }   // bu arada aynı adda dosya oluşmuş olabilir
+                .also { fileSystem.atomicMove(partPath, it) }
+        } catch (e: Exception) {
+            if (isSmall) try { rewriteMeta() } catch (_: Exception) { }
+            throw e
+        }
+        if (metaWritten) try { fileSystem.delete(metaPath) } catch (_: Exception) { }
         name
     }
 
@@ -160,15 +174,21 @@ internal class ReceiverSession(
     private fun sync(h: FileHandle) {
         if (unsynced.isEmpty()) return
         h.flush()
+        if (!metaWritten) writeFreshMeta()
         appendMeta(unsynced)
         unsynced.clear()
         unsyncedBytes = 0L
     }
 
     private fun closeInternal() {
-        try { handle?.let { sync(it) } } catch (_: Exception) { }
-        try { handle?.close() } catch (_: Exception) { }
+        val h = handle ?: return
         handle = null
+        try { sync(h) } catch (_: Exception) { }
+        try { h.close() } catch (_: Exception) { }
+        // Kaydı olmayan yarım küçük dosyaya devam edilemez, listede de görünmez; artık bırakma.
+        if (!metaWritten && hashes.size < metadata.totalChunks) {
+            try { fileSystem.delete(partPath) } catch (_: Exception) { }
+        }
     }
 
     // ── meta dosyası ─────────────────────────────────────────────────────────
@@ -176,6 +196,7 @@ internal class ReceiverSession(
 
     private fun writeFreshMeta() {
         fileSystem.write(metaPath) { writeUtf8(header()) }
+        metaWritten = true
     }
 
     private fun rewriteMeta() {
@@ -183,6 +204,7 @@ internal class ReceiverSession(
             writeUtf8(header())
             for (i in order) writeUtf8("$i ${hashes[i]}\n")
         }
+        metaWritten = true
     }
 
     private fun appendMeta(indices: List<Int>) {
@@ -205,15 +227,14 @@ internal class ReceiverSession(
     /** Son birkaç parçayı diskten okuyup hash'ini meta ile karşılaştırır; bozukları listeden düşer. */
     private fun verifyTail(h: FileHandle) {
         val size = h.size()
-        var changed = false
         // Dosya silinmiş / kısalmışsa: sonu dosyanın dışında kalan kayıtlar kesinlikle eksiktir.
-        val missing = order.filter { idx ->
+        val missing = order.filterTo(HashSet()) { idx ->
             idx.toLong() * metadata.chunkSize + chunkLengthFor(idx, metadata.totalSize, metadata.chunkSize) > size
         }
-        for (idx in missing) {
-            hashes.remove(idx)
-            order.remove(idx)
-            changed = true
+        var changed = missing.isNotEmpty()
+        if (changed) {   // tek geçişte: yüz binlerce parçada tek tek silmek saniyeler sürüyordu
+            order.removeAll { it in missing }
+            hashes.keys.removeAll { it in missing }
         }
         for (idx in order.takeLast(VERIFY_TAIL)) {
             val len = chunkLengthFor(idx, metadata.totalSize, metadata.chunkSize)
@@ -245,8 +266,11 @@ internal class ReceiverSession(
     companion object {
         private const val VERIFY_TAIL = 4
 
-        /** Bundan küçük dosyaların, ani kapanmada geri kazanılacak kaydı zaten olmaz. */
-        const val SYNC_BYTES = 4L * 1024 * 1024
+        /** Bundan küçük dosyalar için aktarım sürerken kayıt tutulmaz. */
+        const val SMALL_FILE_BYTES = 4L * 1024 * 1024
+
+        /** Bu kadar veri birikince diske zorla yazılır; çökmede en fazla bu kadarı yeniden gönderilir. */
+        const val SYNC_BYTES = 16L * 1024 * 1024
     }
 }
 

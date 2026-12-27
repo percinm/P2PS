@@ -48,13 +48,20 @@ object PathSanitizer {
         ch.code in 0x7F..0x9F || ch.code == 0x061C || ch.code in 0x200B..0x200F ||
             ch.code in 0x2028..0x202E || ch.code in 0x2066..0x2069 || ch.code == 0xFEFF
 
+    /**
+     * Uygulamanın kendi yardımcı dosyalarının uzantıları. Karşı taraf bu adla dosya bırakabilseydi sahte bir
+     * "yarım kaldı" kaydıyla var olan bir dosyanın üzerine yazdırabilirdi.
+     */
+    private val reservedSuffixes = listOf(META_SUFFIX, PART_SUFFIX)
+
     private fun cleanSegment(raw: String): String? {
         val s = raw.trim()
         if (s.isEmpty() || s.all { it == '.' }) return null
         val replaced = buildString {
             for (ch in s) append(if (ch.code < 32 || ch in forbidden || isDeceptive(ch)) '_' else ch)
         }
-        return replaced.trimEnd('.', ' ').ifEmpty { null }
+        val name = replaced.trimEnd('.', ' ').ifEmpty { return null }
+        return if (reservedSuffixes.any { name.endsWith(it, ignoreCase = true) }) name + "_" else name
     }
 
     /**

@@ -263,20 +263,21 @@ class DiscoveryViewModel(
                 } else {
                     val key = selection.batchKey!!
                     if (pendingStore.find(key, peer.id) == null) sentLog.delete(key, peer.id)
-                    val sent = sentLog.read(key, peer.id)
+                    val log = sentLog.read(key, peer.id)
+                    val sent = if (log.isEmpty()) emptySet() else selection.files.filterTo(HashSet()) { it.fingerprint() in log }
                     addPending(
                         PendingTransfer(
                             fileId = key, peerId = peer.id, peerName = peer.name,
                             name = title, size = selection.totalSize, mimeType = "",
                             folder = selection.folder, files = selection.files.takeIf { selection.folder == null },
-                            sentBytes = selection.files.sumOf { if (it.fingerprint() in sent) it.size else 0L }
+                            sentBytes = selection.files.sumOf { if (it in sent) it.size else 0L }
                         )
                     )
                     pendingId = key
                     state.transferStatus = "Bağlanılıyor..."
                     val skipped = engine.sendBatch(
                         peer, selection.files,
-                        isSent = { it.fingerprint() in sent },
+                        isSent = { it in sent },
                         onFileSent = { sentLog.add(key, peer.id, listOf(it)) },
                         onProgress = onProgress
                     )
@@ -341,7 +342,7 @@ class DiscoveryViewModel(
         viewModelScope.launch(Dispatchers.Default) {
             pendingMutex.withLock {
                 pendingStore.updateSent(fileId, peerId, bytes)
-                _pending.value = pendingStore.all()
+                _pending.value = _pending.value.map { if (it.fileId == fileId && it.peerId == peerId) it.copy(sentBytes = bytes) else it }
             }
         }
     }

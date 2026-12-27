@@ -32,4 +32,8 @@ class SettingsManager(private val store: SettingsStore = createSettingsStore()) 
     /** Yarım kalan giden transferlerin JSON listesi (bkz. PendingTransferStore). */
     fun getPendingTransfersJson(): String? = read("pending_transfers")
     fun setPendingTransfersJson(json: String) = store.put("pending_transfers", json)
+
+    /** Yarım kalanların giden baytları; sık değiştiği için uzun listeden ayrı tutulur. */
+    fun getPendingSentJson(): String? = read("pending_sent")
+    fun setPendingSentJson(json: String) = store.put("pending_sent", json)
 }

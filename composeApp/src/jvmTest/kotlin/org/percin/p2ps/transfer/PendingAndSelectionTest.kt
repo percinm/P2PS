@@ -36,6 +36,16 @@ class PendingAndSelectionTest {
     }
 
     @Test
+    fun progressUpdateDoesNotRewriteTheList() {
+        store.add(PendingTransfer("k", "p", "Ev", "500 dosya", 1, "", files = files(500)))
+        fun listValues() = prefs.keys().filter { it.startsWith("pending_transfers") }.associateWith { prefs.get(it, "") }
+        val before = listValues()
+        store.updateSent("k", "p", 42)
+        assertEquals(before, listValues())
+        assertEquals(42L, store.all().single().sentBytes)
+    }
+
+    @Test
     fun oldRecordIsStillRead() {
         prefs.put("pending_transfers", """[{"fileId":"f","peerId":"p","peerName":"Ev","name":"a","size":1,"mimeType":"x","absolutePath":"/a"}]""")
         val item = store.all().single()
