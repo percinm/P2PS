@@ -101,3 +101,7 @@ Testler gerçek HTTP bağlantısı üzerinden aktarım, kesinti ve devam etme se
 - Trafik şifreli değildir.
 - Android 15 ve üzerinde sistem, arka plandaki aktarım servisine günde toplam 6 saat izin verir.
 - iOS'ta uygulama arka plana alınınca aktarım durur. Otomatik keşif için Apple'ın Multicast Networking izni gerekir, izin yoksa IP ile ekleme kullanılır.
+
+## Lisans
+
+[MIT](LICENSE)
