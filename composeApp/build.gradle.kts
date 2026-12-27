@@ -76,7 +76,6 @@ kotlin {
         }
 
         if (isMac) {
-            val iosMain by getting
             iosMain.dependencies {
                 implementation(libs.ktor.client.darwin)
             }

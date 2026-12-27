@@ -1,11 +1,15 @@
 package org.percin.p2ps.discovery
 
 import kotlinx.cinterop.*
+import platform.darwin.inet_addr
+import platform.darwin.inet_ntoa
 import platform.posix.*
 import kotlin.concurrent.AtomicInt
+import kotlin.native.concurrent.ObsoleteWorkersApi
+import kotlin.native.concurrent.TransferMode
 import kotlin.native.concurrent.Worker
 
-@OptIn(ExperimentalForeignApi::class)
+@OptIn(ExperimentalForeignApi::class, ObsoleteWorkersApi::class)
 actual class UdpSocket actual constructor(private val listenPort: Int) {
 
     private val running = AtomicInt(0)   // 0=stop 1=run
@@ -37,7 +41,7 @@ actual class UdpSocket actual constructor(private val listenPort: Int) {
     }
 
     actual fun startListening(onReceive: (senderHost: String, data: ByteArray) -> Unit) {
-        if (running.compareAndSet(0, 1) == 0) return
+        if (!running.compareAndSet(0, 1)) return
 
         Worker.start(name = "udp-discovery-ios").execute(
             TransferMode.SAFE,
@@ -81,7 +85,7 @@ actual class UdpSocket actual constructor(private val listenPort: Int) {
                         ).toInt()
 
                         if (n > 0) {
-                            val senderIp = inet_ntoa(sender.sin_addr) ?: return@usePinned
+                            val senderIp = inet_ntoa(sender.sin_addr.readValue())?.toKString() ?: return@usePinned
                             callback(senderIp, buf.copyOf(n))
                         }
                     }
@@ -94,17 +98,23 @@ actual class UdpSocket actual constructor(private val listenPort: Int) {
     actual fun close() {
         running.value = 0
     }
+}
 
-    private fun createUdpSocket(broadcast: Boolean): Int {
-        val fd = socket(AF_INET, SOCK_DGRAM, 0)
-        if (fd < 0) return -1
-        if (broadcast) {
-            memScoped {
-                val flag = alloc<IntVar>()
-                flag.value = 1
-                setsockopt(fd, SOL_SOCKET, SO_BROADCAST, flag.ptr, sizeOf<IntVar>().convert())
-            }
+// htons bir C makrosu olduğundan Kotlin/Native'de yok; Apple hedeflerinin hepsi little-endian.
+@OptIn(ExperimentalForeignApi::class)
+private fun htons(value: UShort): UShort = _OSSwapInt16(value)
+
+// Worker.execute'un lambdası sınıfı (this) yakalayamaz; bu yüzden sınıfın dışında.
+@OptIn(ExperimentalForeignApi::class)
+private fun createUdpSocket(broadcast: Boolean): Int {
+    val fd = socket(AF_INET, SOCK_DGRAM, 0)
+    if (fd < 0) return -1
+    if (broadcast) {
+        memScoped {
+            val flag = alloc<IntVar>()
+            flag.value = 1
+            setsockopt(fd, SOL_SOCKET, SO_BROADCAST, flag.ptr, sizeOf<IntVar>().convert())
         }
-        return fd
     }
+    return fd
 }
