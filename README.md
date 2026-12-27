@@ -28,7 +28,7 @@ Android, Windows, macOS ve Linux için tek kod tabanıyla, Kotlin Multiplatform 
 | --- | --- |
 | Windows, macOS, Linux | Destekleniyor (JDK 17+ ile kaynaktan çalışır) |
 | Android 7.0 ve üzeri | Destekleniyor |
-| iOS | Deneysel: kod hazır, ancak güncel hali derlenip denenmedi. Klasör gönderme yok. |
+| iOS | Deneysel: derleniyor ve simülatörde açılıyor, ancak gerçek cihazda ve dosya aktarımında denenmedi. Klasör gönderme yok. |
 
 ## Kurulum
 
