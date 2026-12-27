@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!--
+        LAN peer'larına yapılan HTTP istekleri cleartext olduğundan
+        özel IP aralıklarına izin veriyoruz.
+        Gerçek üretim uygulamasında HTTPS + self-signed cert tercih edilmeli.
+    -->
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

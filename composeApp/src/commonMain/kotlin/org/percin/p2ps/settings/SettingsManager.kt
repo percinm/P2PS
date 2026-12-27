@@ -1,0 +1,35 @@
+package org.percin.p2ps.settings
+
+import org.percin.p2ps.discovery.getDownloadsDirectory
+
+/** Platformun kalıcı anahtar-değer deposu. */
+interface SettingsStore {
+    fun get(key: String): String?
+    fun put(key: String, value: String)
+}
+
+expect fun createSettingsStore(): SettingsStore
+
+/** Kullanıcı ayarları. Boş kaydedilmiş değer, hiç kaydedilmemiş sayılır. */
+class SettingsManager(private val store: SettingsStore = createSettingsStore()) {
+    private fun read(key: String): String? = store.get(key)?.takeIf { it.isNotBlank() }
+
+    /** Seçilen kayıt klasörü; seçilmediyse platformun varsayılanı. */
+    fun getDownloadDirectory(): String = read("download_dir") ?: getDownloadsDirectory()
+    fun setDownloadDirectory(path: String) = store.put("download_dir", path)
+
+    fun getPreferredNetwork(): String? = read("preferred_network")
+    fun setPreferredNetwork(name: String) = store.put("preferred_network", name)
+
+    /** İsteğe bağlı eşleştirme kodu. İki cihazda aynıysa transfer isteği doğrulanır. */
+    fun getPairingCode(): String? = read("pairing_code")
+    fun setPairingCode(code: String) = store.put("pairing_code", code)
+
+    /** Görünüm seçimi (ThemeMode adı); hiç seçilmediyse null. */
+    fun getThemeMode(): String? = read("theme_mode")
+    fun setThemeMode(mode: String) = store.put("theme_mode", mode)
+
+    /** Yarım kalan giden transferlerin JSON listesi (bkz. PendingTransferStore). */
+    fun getPendingTransfersJson(): String? = read("pending_transfers")
+    fun setPendingTransfersJson(json: String) = store.put("pending_transfers", json)
+}

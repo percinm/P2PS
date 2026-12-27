@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- windowBackground: açılışta, arayüz çizilene kadar görünen renk (Theme.kt'deki ground) -->
+    <style name="Theme.P2PS" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/window_ground</item>
+    </style>
+    <color name="window_ground">#F1F4F2</color>
+</resources>
