@@ -94,6 +94,9 @@ compose.desktop {
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Deb)
             packageName = "org.percin.p2ps"
             packageVersion = "1.0.0"
+            windows { iconFile.set(project.file("icons/p2ps.ico")) }
+            macOS { iconFile.set(project.file("icons/p2ps.icns")) }
+            linux { iconFile.set(project.file("icons/p2ps.png")) }
         }
     }
 }

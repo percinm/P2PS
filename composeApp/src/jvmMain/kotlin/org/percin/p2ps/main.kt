@@ -16,10 +16,12 @@ fun main() {
         var showMacInfo by remember { mutableStateOf(isMac()) }
 
         val windowState = rememberWindowState(width = 1100.dp, height = 780.dp)
+        val appIcon = remember { loadAppIcon() }
 
         Window(
             onCloseRequest = ::exitApplication,
             title = "P2PS",
+            icon = appIcon,
             state = windowState,
         ) {
             P2PSTheme {
