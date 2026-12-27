@@ -1,16 +1,16 @@
 [versions]
 agp = "9.5.3"
-kotlin = "2.4.21"
+kotlin = "2.5.0"
 compose-multiplatform = "1.12.2"
 android-compileSdk = "37"
 android-minSdk = "24"
 android-targetSdk = "36"
-ktor = "3.6.2"
+ktor = "3.6.3"
 kotlinx-coroutines = "1.11.0"
 kotlinx-serialization = "1.13.0"
-okio = "3.18.2"
-androidx-activity = "1.13.0"
-androidx-core = "1.19.1"
+okio = "3.19.0"
+androidx-activity = "1.13.1"
+androidx-core = "1.20.0"
 androidx-lifecycle = "2.11.0"
 
 [libraries]
