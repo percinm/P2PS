@@ -12,11 +12,12 @@ import io.ktor.server.routing.*
 import io.ktor.utils.io.ByteReadChannel
 import io.ktor.utils.io.discard
 import io.ktor.utils.io.readBuffer
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.io.readByteArray
 import org.percin.p2ps.P2PConfig
 import org.percin.p2ps.getPlatform
 import org.percin.p2ps.model.*
-import org.percin.p2ps.network.readAtMost
+import org.percin.p2ps.network.BodyBudget
 import org.percin.p2ps.network.sharedJson
 import org.percin.p2ps.secure.RpcFrame
 import org.percin.p2ps.secure.RpcHeader
@@ -34,6 +35,10 @@ class P2PServer(
 ) {
     init { secure?.dispatch = ::dispatchSecure }
 
+    /** Onaysız herkesin gönderebildiği gövdeler, süren aktarımların parçalarına yer bırakmayacak kadar büyüyemez. */
+    private val intake = BodyBudget(P2PConfig.INTAKE_TOTAL, P2PConfig.INTAKE_PER_HOST, P2PConfig.INTAKE_TIMEOUT_MS)
+    private val chunkBodies = BodyBudget(P2PConfig.CHUNKS_TOTAL, P2PConfig.CHUNKS_PER_HOST, P2PConfig.CHUNK_TIMEOUT_MS)
+
     private var engine: EmbeddedServer<CIOApplicationEngine, CIOApplicationEngine.Configuration>? = null
 
     /** [host]: isteğin geldiği IP adresi. [encrypted]: istek doğrulanmış bir cihazdan şifreli kanalla geldi. */
@@ -44,6 +49,11 @@ class P2PServer(
     /** Parça gövdesi okunmadan önce sorulur; bilinmeyen oturumun gövdesi belleğe alınmaz. */
     var onSessionCheck: (suspend (sessionId: String) -> Boolean)? = null
     var onTransferStatusRequest: (suspend (sessionId: String) -> List<Int>)? = null
+    /** Hızlı doğrudan bağlantı istekleri; yalnızca şifreli kanaldan ve doğrulanmış cihazdan gelir. */
+    internal var onDirect: (suspend (header: RpcHeader, body: ByteArray, senderId: String) -> ByteArray)? = null
+
+    /** Geçici ağa katılan cihaz haber verdi; kod tanınmıyorsa false. */
+    var onDirectArrived: ((token: String, host: String) -> Boolean)? = null
     var onTransferCancel: (suspend (sessionId: String) -> Unit)? = null
 
     fun start() {
@@ -79,6 +89,9 @@ class P2PServer(
             RpcHeader.CHUNK -> encodeJson(onChunkReceived.orUnsupported()(header.id, header.index, body, header.sha))
             RpcHeader.FINISH -> { onBatchFinish?.invoke(header.id); ByteArray(0) }
             RpcHeader.CANCEL -> { onTransferCancel?.invoke(header.id); ByteArray(0) }
+            RpcHeader.PROBE -> ByteArray(0)
+            RpcHeader.DIRECT_CAPS, RpcHeader.DIRECT_HOST, RpcHeader.DIRECT_JOIN, RpcHeader.DIRECT_READY, RpcHeader.DIRECT_END ->
+                onDirect.orUnsupported()(header, body, senderId)
             else -> throw SecureException("Desteklenmiyor")
         }
     }
@@ -93,19 +106,33 @@ class P2PServer(
             if (reply == null) call.respond(HttpStatusCode.Forbidden, "")
             else call.respondBytes(reply, ContentType.Application.OctetStream)
         }
-        step("hello") { body, host -> body.readAtMost(1024)?.let { secure.hello(it, host) } }
-        step("auth") { body, _ -> body.readAtMost(4096)?.let { secure.auth(it) } }
-        step("rpc") { body, _ ->
-            val id = body.readBuffer(RpcFrame.ID_SIZE).readByteArray()
-            if (secure.isKnown(id)) body.readAtMost(RpcFrame.MAX_PACKET)?.let { secure.rpc(id, it) } else null
+        step("hello") { body, host -> intake.read(body, host, 1024, { null }) { secure.hello(it, host) } }
+        step("auth") { body, host -> intake.read(body, host, 4096, { null }) { secure.auth(it) } }
+        step("rpc") { body, host ->
+            val id = withTimeoutOrNull(P2PConfig.INTAKE_TIMEOUT_MS) { body.readBuffer(RpcFrame.ID_SIZE).readByteArray() }
+            val max = id?.let { secure.maxPacket(it) }
+            if (id == null || max == null) return@step null
+            val budget = if (max == RpcFrame.MAX_PACKET) chunkBodies else intake
+            budget.read(body, host, max, { null }) { secure.rpc(id, it) }
         }
     }
 
     private fun Application.configureRoutes() {
+        intercept(ApplicationCallPipeline.Plugins) {
+            if (isFromWebPage(call.request.headers[HttpHeaders.Host], call.request.headers[HttpHeaders.Origin])) {
+                call.respond(HttpStatusCode.Forbidden, "")
+                finish()
+            }
+        }
         routing {
             if (secure != null) secureRoutes(secure)
             get("/ping") {
                 call.respond(HttpStatusCode.OK, PingResponse(id = selfId, name = selfName, platform = getPlatform().name, port = port))
+            }
+            post("/direct/arrived") {
+                val token = call.receiveLimitedJson<DirectArrival>()?.token ?: return@post
+                val known = onDirectArrived?.invoke(token, call.request.local.remoteAddress) == true
+                call.respond(if (known) HttpStatusCode.OK else HttpStatusCode.NotFound, "")
             }
             post("/transfer/start") {
                 val req = call.receiveLimitedJson<TransferStartRequest>() ?: return@post
@@ -153,12 +180,13 @@ class P2PServer(
                     return@post
                 }
                 // Content-Length bildirmeyen (chunked) gövdelerde de sınırı uygula.
-                val data = call.receiveChannel().readAtMost(P2PConfig.MAX_CHUNK_SIZE)
-                if (data == null) {
-                    call.respond(HttpStatusCode.PayloadTooLarge, ChunkAck(index, false, "Parça çok büyük"))
-                    return@post
-                }
-                call.respond(handler(sessionId, index, data, sha))
+                chunkBodies.read(
+                    call.receiveChannel(), call.request.local.remoteAddress, P2PConfig.MAX_CHUNK_SIZE,
+                    refused = { status ->
+                        val reason = if (status == HttpStatusCode.PayloadTooLarge) "Parça çok büyük" else "Alıcı cihaz meşgul"
+                        call.respond(status, ChunkAck(index, false, reason))
+                    }
+                ) { data -> call.respond(handler(sessionId, index, data, sha)) }
             }
             get("/transfer/{sessionId}/status") {
                 val sessionId = call.parameters["sessionId"] ?: return@get call.respond(HttpStatusCode.BadRequest, "sessionId gerekli")
@@ -186,17 +214,19 @@ class P2PServer(
             respond(HttpStatusCode.UnsupportedMediaType, "JSON bekleniyor")
             return null
         }
-        val bytes = receiveChannel().readAtMost(max)
-        if (bytes == null) {
-            respond(HttpStatusCode.PayloadTooLarge, "İstek çok büyük")
-            return null
+        var problem = HttpStatusCode.BadRequest
+        val value = intake.read<T?>(receiveChannel(), request.local.remoteAddress, max, { problem = it; null }) { bytes ->
+            try {
+                sharedJson.decodeFromString<T>(bytes.decodeToString())
+            } catch (_: IllegalArgumentException) {   // SerializationException dahil
+                null
+            }
         }
-        val value = try {
-            sharedJson.decodeFromString<T>(bytes.decodeToString())
-        } catch (_: IllegalArgumentException) {   // SerializationException dahil
-            null
-        }
-        if (value == null) respond(HttpStatusCode.BadRequest, "Geçersiz JSON")
+        if (value == null) respond(problem, when (problem) {
+            HttpStatusCode.BadRequest -> "Geçersiz JSON"
+            HttpStatusCode.PayloadTooLarge -> "İstek çok büyük"
+            else -> "Cihaz meşgul"
+        })
         return value
     }
 }

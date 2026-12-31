@@ -28,7 +28,7 @@ class RequestLimiterTest {
         val e = FileTransferEngine(PeerApi(createHttpClient()), "r") { "4242" }
         val meta = testMetadata(testContent())
         suspend fun attempt(code: String, host: String) =
-            e.acceptTransfer(TransferStartRequest("s", meta, auth = pairingAuthToken(code, "s", meta.id)), newTempDir().toString(), host).reason!!
+            e.acceptTransfer(TransferStartRequest("s", meta, auth = pairingAuthToken(code, "s", meta.id)), newTempDir().toString(), host, encrypted = true).reason!!
         repeat(3) { assertTrue("uyuşmuyor" in attempt("000$it", "10.0.0.5")) }
         assertTrue("saniye sonra" in attempt("4242", "10.0.0.5"))
         assertTrue("hazır değil" in attempt("4242", "10.0.0.6"))   // başka adres etkilenmez

@@ -18,6 +18,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import org.percin.p2ps.direct.rememberDirectPermission
 import org.percin.p2ps.discovery.ReceiveUiState
 import org.percin.p2ps.discovery.SelfInfo
 import org.percin.p2ps.transfer.IncomingRequest
@@ -42,7 +43,8 @@ internal fun ReceivePage(
             fileName = state.currentFile ?: state.activeFileName ?: "",
             progress = state.receiveProgress,
             detail = (if (batch && state.fileIndex > 0) "${state.fileIndex} / ${state.fileCount} dosya\n" else "") +
-                if (state.receiveSpeed > 0) formatSpeed(state.receiveSpeed) else "Bağlanıyor…",
+                (if (state.receiveSpeed > 0) formatSpeed(state.receiveSpeed) else "Bağlanıyor…") +
+                if (state.direct) "\nHızlı doğrudan bağlantı açık. Bitince eski Wi-Fi'a dönülecek." else "",
             wide = wide, modifier = full,
             onCancel = state.activeSessionId?.let { id -> { onCancel(id) } }
         )
@@ -166,6 +168,12 @@ internal fun IncomingRequestScreen(
     val files = request.files
     val many = files.size > 1
     val what = if (many) "${files.size} dosya" else "dosya"
+    var allowDirect by remember { mutableStateOf(request.allowDirect) }
+    val accept = {
+        request.allowDirect = allowDirect
+        onAnswer(true)
+    }
+    val acceptWithPermission = rememberDirectPermission(accept)
 
     Box(Modifier.fillMaxSize().background(P2PColors.Ground).safeDrawingPadding(), contentAlignment = Alignment.Center) {
         Column(Modifier.widthIn(max = 560.dp).fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -189,6 +197,12 @@ internal fun IncomingRequestScreen(
                             if (request.encrypted) "Şifreli gönderim: cihaz doğrulandı, ağdaki başkaları dosyayı göremez."
                             else "Şifresiz gönderim: dosya ağda açık gider, gönderenin adı da doğrulanmadı."
                         )
+                        if (request.direct) SwitchRow(
+                            "Hızlı doğrudan bağlantı",
+                            if (allowDirect) "Gönderen, geçici ve hızlı bir Wi-Fi'a geçmek istiyor. Aktarım bitene kadar bu cihazın interneti kesilebilir, sonra eski ağa dönülür."
+                            else "İzin verilmedi. Dosya mevcut ağdan gelir.",
+                            checked = allowDirect
+                        ) { allowDirect = it }
                         if (many) Title("Dosyalar", size = 20.sp)
                     }
                 }
@@ -201,7 +215,7 @@ internal fun IncomingRequestScreen(
             }
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 BigButton("Reddet", { onAnswer(false) }, Modifier.weight(1f), container = P2PColors.Soft, content = P2PColors.Ink)
-                BigButton("Kabul et", { onAnswer(true) }, Modifier.weight(1f), enabled = armed)
+                BigButton("Kabul et", { if (allowDirect) acceptWithPermission() else accept() }, Modifier.weight(1f), enabled = armed)
             }
         }
     }

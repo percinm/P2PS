@@ -3,6 +3,7 @@ package org.percin.p2ps.discovery
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -15,6 +16,14 @@ import kotlinx.coroutines.withContext
 import okio.Path.Companion.toPath
 import org.percin.p2ps.BackgroundTransferSupport
 import org.percin.p2ps.P2PConfig
+import org.percin.p2ps.direct.DirectArrivals
+import org.percin.p2ps.direct.DirectNetwork
+import org.percin.p2ps.direct.DirectReceiver
+import org.percin.p2ps.direct.DirectSender
+import org.percin.p2ps.direct.ManualHotspot
+import org.percin.p2ps.direct.SharedNetwork
+import org.percin.p2ps.direct.createDirectNetwork
+import org.percin.p2ps.direct.hotspotGuide
 import org.percin.p2ps.model.Peer
 import org.percin.p2ps.network.PeerApi
 import org.percin.p2ps.network.createHttpClient
@@ -42,8 +51,12 @@ class DiscoveryViewModel(
     private val settings: SettingsManager = SettingsManager(),
     appDataDir: String = getAppDataDirectory(),
     /** Testlerde sunucu ve ağ keşfi açılmaz. */
-    private val startNetwork: Boolean = true
+    private val startNetwork: Boolean = true,
+    directNetwork: DirectNetwork = createDirectNetwork()
 ) : ViewModel() {
+
+    /** Yayını kullanıcının açtığı sistemlerde (iPhone, Mac) ekranda gösterilecek adımlar; diğerlerinde null. */
+    val hotspot: ManualHotspot? = hotspotGuide()?.let { ManualHotspot(directNetwork, it, settings::getHotspot, settings::setHotspot) }
 
     val sendUiState = SendUiState()
     val receiveUiState = ReceiveUiState()
@@ -58,6 +71,15 @@ class DiscoveryViewModel(
     /** Doğrulanmış cihazlar ve ekranda gösterilecek doğrulama kodu. */
     val trust = TrustStore(settings)
     val pairingPrompts = PairingPrompts()
+
+    private val sharedNetwork = SharedNetwork(hotspot ?: directNetwork)
+    private val senderNetwork = sharedNetwork.user()
+    private val receiverNetwork = sharedNetwork.user()
+    private val arrivals = DirectArrivals()
+
+    /** Hızlı doğrudan bağlantının alıcı tarafı; ekran izin sorusunu buradan izler. */
+    private val _directReceiver = MutableStateFlow<DirectReceiver?>(null)
+    val directReceiver: StateFlow<DirectReceiver?> = _directReceiver.asStateFlow()
 
     private var server: P2PServer? = null
     internal var discoveryService: PeerDiscoveryService? = null
@@ -88,6 +110,7 @@ class DiscoveryViewModel(
         _pending.value = pendingStore.all()
         sentLog.keepOnly(_pending.value)
         sendUiState.alwaysEncrypt = settings.getAlwaysEncrypt()
+        sendUiState.direct = settings.getDirectWifi()
 
         viewModelScope.launch {
             val deviceId   = generateDeviceId()
@@ -107,10 +130,20 @@ class DiscoveryViewModel(
                 partials = PartialStore(appData / "partials.json"),
                 secureClient = SecureClient(httpClient, trust, deviceId, deviceName, pairingPrompts),
                 requireEncryption = { settings.getAlwaysEncrypt() },
+                directSender = DirectSender(senderNetwork, arrivals, P2PConfig.HTTP_PORT),
+                resolvePeer = { id -> _peers.value.firstOrNull { it.id == id && it.isOnline } },
+                searchPeers = { discoveryService?.refresh() },
                 pairingCodeProvider = { settings.getPairingCode() }
             )
 
             val srv = P2PServer(selfId = deviceId, selfName = deviceName, port = P2PConfig.HTTP_PORT, secure = SecureServer(trust, deviceId, deviceName, pairingPrompts))
+
+            val direct = DirectReceiver(
+                receiverNetwork, engine, P2PConfig.HTTP_PORT, announce = api::announceArrival,
+                onRestored = { discoveryService?.refresh() }
+            )
+            srv.onDirect = direct::handle
+            srv.onDirectArrived = arrivals::arrived
 
             srv.onTransferRequest = { req, host, encrypted -> engine.acceptTransfer(req, settings.getDownloadDirectory(), host, encrypted) }
             srv.onBatchRequest = { req, host, encrypted -> engine.acceptBatch(req, settings.getDownloadDirectory(), host, encrypted) }
@@ -135,7 +168,10 @@ class DiscoveryViewModel(
             server           = srv
             discoveryService = svc
             _engine.value    = engine
+            _directReceiver.value = direct
 
+            launch { engine.sendNotice.collect { sendUiState.networkNotice = it } }
+            launch { direct.isActive.collect { receiveUiState.direct = it } }
             launch { svc.knownPeers.collect { _peers.value = it } }
 
             // Port meşgulse (ikinci kopya vb.) uygulama çökmesin; bilgi satırında göster.
@@ -212,6 +248,18 @@ class DiscoveryViewModel(
         sendUiState.alwaysEncrypt = on
     }
 
+    /** Aktarım sürüyorsa hemen uygular: aktarım durur, ağ değişir, kaldığı yerden sürer. */
+    fun setDirect(on: Boolean) {
+        settings.setDirectWifi(on)
+        sendUiState.direct = on
+        transferEngine?.setDirect(on)
+        if (on) viewModelScope.launch(Dispatchers.Default) {
+            val caps = senderNetwork.capabilities()
+            // Başka bir aktarım kartı kullanırken yetenekler boş görünür.
+            if (!receiveUiState.direct) sendUiState.directSupported = caps.hostBands.isNotEmpty() || caps.joinBands.isNotEmpty() || caps.manualHost > 0
+        }
+    }
+
     // ── Gönderme ─────────────────────────────────────────────────────────────
 
     /** Seçimi seçili cihaza gönderir. Bitene kadar "yarım kalanlar" kaydında durur. */
@@ -277,7 +325,7 @@ class DiscoveryViewModel(
                     )
                     pendingId = meta.id
                     state.transferStatus = "Bağlanılıyor..."
-                    engine.sendFile(peer, meta, file, encrypt, onProgress)
+                    engine.sendFile(peer, meta, file, encrypt, state.direct, onProgress)
                     removePending(meta.id, peer.id)
                 } else {
                     val key = selection.batchKey!!
@@ -299,6 +347,7 @@ class DiscoveryViewModel(
                         isSent = { it in sent },
                         onFileSent = { sentLog.add(key, peer.id, listOf(it)) },
                         encrypt = encrypt,
+                        direct = state.direct,
                         onProgress = onProgress
                     )
                     removePending(key, peer.id)
@@ -430,6 +479,9 @@ class DiscoveryViewModel(
         discoveryService?.stop()
         server?.stop()
         transferEngine?.shutdown()
+        directReceiver.value?.shutdown()
+        // Uygulama kapanırken cihaz geçici ağda kalmasın.
+        CoroutineScope(Dispatchers.Default).launch { senderNetwork.leave(); receiverNetwork.leave() }
         httpClient.close()
         super.onCleared()
     }

@@ -17,6 +17,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import org.percin.p2ps.direct.hotspotGuide
 import org.percin.p2ps.discovery.getAvailableNetworkInterfaces
 import org.percin.p2ps.picker.rememberFolderPicker
 import org.percin.p2ps.secure.TrustStore
@@ -25,7 +26,11 @@ import org.percin.p2ps.settings.SettingsManager
 private const val AUTO_NETWORK = "Otomatik"
 
 @Composable
-internal fun SettingsPage(settings: SettingsManager, trust: TrustStore, alwaysEncrypt: Boolean, onAlwaysEncrypt: (Boolean) -> Unit) {
+internal fun SettingsPage(
+    settings: SettingsManager, trust: TrustStore,
+    alwaysEncrypt: Boolean, onAlwaysEncrypt: (Boolean) -> Unit,
+    direct: Boolean, directSupported: Boolean, onDirect: (Boolean) -> Unit
+) {
     var folder by remember { mutableStateOf(settings.getDownloadDirectory()) }
     val networks = remember { getAvailableNetworkInterfaces() }
     val initialNetwork = remember { settings.getPreferredNetwork() ?: AUTO_NETWORK }
@@ -45,12 +50,19 @@ internal fun SettingsPage(settings: SettingsManager, trust: TrustStore, alwaysEn
 
             Field("Görünüm", null) { ThemePicker() }
 
-            Field("Güvenlik", "Kapalıyken şifreli göndermeyi her seferinde kendiniz seçersiniz.") {
+            Field("Güvenlik", "Şifresiz gönderim biraz daha hızlıdır, ama ortak ağlarda güvenli değildir. Kapalıyken şifreli göndermeyi her seferinde kendiniz seçersiniz.") {
                 SwitchRow(
                     "Her zaman şifreli", "Bu cihaz şifresiz dosya göndermez ve almaz. Diğer cihazda da P2PS'nin yeni sürümü olmalı.",
                     checked = alwaysEncrypt, onChange = onAlwaysEncrypt
                 )
             }
+
+            Field(
+                "Hız",
+                "İki cihaz da destekliyorsa 6 GHz, yoksa 5 GHz seçilir. Ağ değişirken aktarım durur, sonra kendiliğinden sürer. Kurulamazsa ya da daha hızlı çıkmazsa mevcut ağda kalınır. " +
+                    "Sistem ağa katılmak için izin sorabilir. İlk kullanımda iki ekrandaki kodu karşılaştırırsınız." +
+                    if (hotspotGuide() != null) " Bu cihazda erişim noktasını gerektiğinde siz açarsınız, adımlar ekranda gösterilir." else ""
+            ) { DirectSwitch(direct, directSupported, onChange = onDirect) }
 
             TrustedDevices(trust)
 
@@ -82,7 +94,7 @@ internal fun SettingsPage(settings: SettingsManager, trust: TrustStore, alwaysEn
                 }
             }
 
-            Field("Eşleştirme kodu (isteğe bağlı)", "İki cihaza da aynı kodu girin. Kodu bilmeyen cihazların istekleri reddedilir.") {
+            Field("Eşleştirme kodu (isteğe bağlı)", "İki cihaza da aynı kodu girin. Kodu bilmeyen cihazların istekleri reddedilir. Kod yalnızca şifreli gönderimde çalışır: bu cihaza şifresiz gönderilemez.") {
                 Input(code, { code = it; saved = false }, Modifier.fillMaxWidth(), placeholder = "Kod yok")
             }
 
@@ -144,7 +156,7 @@ private fun Field(label: String, help: String?, content: @Composable () -> Unit)
 }
 
 @Composable
-private fun Input(value: String, onChange: (String) -> Unit, modifier: Modifier, placeholder: String? = null) {
+internal fun Input(value: String, onChange: (String) -> Unit, modifier: Modifier, placeholder: String? = null) {
     TextField(
         value = value, onValueChange = onChange, modifier = modifier, singleLine = true,
         placeholder = placeholder?.let { { Text(it) } },

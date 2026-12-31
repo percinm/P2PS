@@ -50,8 +50,10 @@ data class TransferStartRequest(
     /** Alıcının `/batch/start` yanıtında verdiği kimlik; tek dosyada null. */
     val batchId: String? = null,
     val relativePath: String? = null,
-    /** Eşleştirme kodu ayarlıysa SHA-256(kod|requesterId|fileId). */
-    val auth: String? = null
+    /** Eşleştirme kodu ayarlıysa SHA-256(kod|requesterId|fileId); yalnızca şifreli kanalda gönderilir. */
+    val auth: String? = null,
+    /** Gönderici hızlı doğrudan bağlantı isteyecek; onay ekranı bunu da sorar. */
+    val direct: Boolean = false
 )
 
 @Serializable
@@ -71,8 +73,9 @@ data class BatchEntry(val path: String, val size: Long)
 data class BatchStartRequest(
     val requesterId: String,
     val files: List<BatchEntry>,
-    /** Eşleştirme kodu ayarlıysa SHA-256(kod|requesterId|liste özeti). */
-    val auth: String? = null
+    /** Eşleştirme kodu ayarlıysa SHA-256(kod|requesterId|liste özeti); yalnızca şifreli kanalda gönderilir. */
+    val auth: String? = null,
+    val direct: Boolean = false
 )
 
 @Serializable
@@ -90,3 +93,7 @@ data class ChunkAck(
     /** true ise yeniden denemenin anlamı yok (oturum kapandı / iptal edildi / disk hatası). */
     val fatal: Boolean = false
 )
+
+/** Geçici ağa katılan cihazın `/direct/arrived` bildirimi. */
+@Serializable
+data class DirectArrival(val token: String)

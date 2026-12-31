@@ -93,8 +93,14 @@ class SecureServer(
         client.session.seal(reply, packet.copyOf(SecureSession.COUNTER_SIZE))
     }
 
-    /** Bilinmeyen oturumun megabaytlarca gövdesi hiç okunmasın diye önceden sorulur. */
-    internal suspend fun isKnown(id: ByteArray): Boolean = mutex.withLock { id.hex() in clients }
+    /**
+     * Gövde okunmadan önce sorulur: kabul edilecek en büyük paket, oturum bilinmiyorsa null. Kodu henüz
+     * karşılaştırılmamış cihazın mesajları birkaç yüz bayttır, büyük paket gönderemez.
+     */
+    internal suspend fun maxPacket(id: ByteArray): Long? {
+        val client = mutex.withLock { clients[id.hex()] } ?: return null
+        return if (client.verified) RpcFrame.MAX_PACKET else UNVERIFIED_PACKET
+    }
 
     fun shutdown() = scope.cancel()
 
@@ -171,7 +177,8 @@ class SecureServer(
 
     private fun ByteArray.hex() = toByteString().hex()
 
-    private companion object {
+    internal companion object {
+        const val UNVERIFIED_PACKET = 16L * 1024
         const val MAX_HANDSHAKES = 32
         const val MAX_CLIENTS = 64
         val HANDSHAKE_TTL = 30.seconds

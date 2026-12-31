@@ -36,7 +36,8 @@ internal class SendActions(
     val dismiss: (PendingTransfer) -> Unit = {},
     val refresh: () -> Unit = {},
     val addByIp: (String) -> Unit = {},
-    val clearIpError: () -> Unit = {}
+    val clearIpError: () -> Unit = {},
+    val setDirect: (Boolean) -> Unit = {}
 )
 
 @Composable
@@ -59,7 +60,7 @@ internal fun SendPage(
         Row(Modifier.fillMaxSize().padding(horizontal = 32.dp).padding(bottom = 32.dp), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
             val panel = Modifier.weight(1f).fillMaxHeight()
             when {
-                state.isTransferring -> SendProgress(state, true, panel, actions.cancel)
+                state.isTransferring -> SendProgress(state, true, panel, actions)
                 isDone -> SendDone(state, true, panel)
                 else -> WideFilePanel(state, panel, pickFiles, pickFolder)
             }
@@ -69,7 +70,7 @@ internal fun SendPage(
                     PeerList(state, peers, isSearching, ipError, actions)
                     otherPending.forEach { PendingCard(it, !state.isTransferring, actions) }
                 }
-                if (!state.isTransferring && !isDone) SendButton(state, actions.send)
+                if (!state.isTransferring && !isDone) SendButton(state, actions)
             }
         }
         return
@@ -77,7 +78,7 @@ internal fun SendPage(
 
     val full = Modifier.fillMaxSize().padding(16.dp)
     when {
-        state.isTransferring -> SendProgress(state, false, full, actions.cancel)
+        state.isTransferring -> SendProgress(state, false, full, actions)
         isDone -> SendDone(state, false, full)
         else -> Column(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
             Column(
@@ -90,14 +91,14 @@ internal fun SendPage(
                 PeerList(state, peers, isSearching, ipError, actions)
                 otherPending.forEach { PendingCard(it, true, actions) }
             }
-            SendButton(state, actions.send)
+            SendButton(state, actions)
             Spacer(Modifier.height(16.dp))
         }
     }
 }
 
 @Composable
-private fun SendButton(state: SendUiState, onSend: () -> Unit) {
+private fun SendButton(state: SendUiState, actions: SendActions) {
     val label = when {
         state.isScanning -> "Klasör okunuyor…"
         state.selection == null -> "Dosya seçin"
@@ -115,8 +116,10 @@ private fun SendButton(state: SendUiState, onSend: () -> Unit) {
         },
         checked = always || state.encrypt, enabled = !always
     ) { state.encrypt = it }
+    Spacer(Modifier.height(8.dp))
+    DirectSwitch(state.direct, state.directSupported, onChange = actions.setDirect)
     BigButton(
-        label, onSend, Modifier.fillMaxWidth().padding(top = 12.dp),
+        label, actions.send, Modifier.fillMaxWidth().padding(top = 12.dp),
         enabled = !state.isScanning && state.selection != null && state.selectedPeer != null
     )
 }
@@ -130,7 +133,7 @@ private fun SendNotice(state: SendUiState) {
 }
 
 @Composable
-private fun SendProgress(state: SendUiState, wide: Boolean, modifier: Modifier, onCancel: () -> Unit) {
+private fun SendProgress(state: SendUiState, wide: Boolean, modifier: Modifier, actions: SendActions) {
     val selection = state.selection
     val size = selection?.totalSize ?: 0L
     val count = if (selection != null && selection.single == null && state.fileIndex > 0) "${state.fileIndex} / ${selection.files.size} dosya\n" else ""
@@ -141,11 +144,14 @@ private fun SendProgress(state: SendUiState, wide: Boolean, modifier: Modifier, 
             "$count${formatSize((size * state.transferProgress.coerceIn(0f, 1f)).toLong())} / ${formatSize(size)}, ${formatSpeed(state.transferSpeed)}"
         else -> count + formatSize(size)
     }
-    ProgressPanel(
-        title = "${state.selectedPeer?.name ?: "Cihaz"} cihazına gönderiliyor",
-        fileName = state.currentFile ?: selection?.title ?: "",
-        progress = state.transferProgress, detail = detail, wide = wide, modifier = modifier, onCancel = onCancel
-    )
+    Column(modifier, Arrangement.spacedBy(12.dp)) {
+        ProgressPanel(
+            title = "${state.selectedPeer?.name ?: "Cihaz"} cihazına gönderiliyor",
+            fileName = state.currentFile ?: selection?.title ?: "",
+            progress = state.transferProgress, detail = detail, wide = wide, modifier = Modifier.weight(1f).fillMaxWidth(), onCancel = actions.cancel
+        )
+        DirectSwitch(state.direct, state.directSupported, state.networkNotice, actions.setDirect)
+    }
 }
 
 @Composable

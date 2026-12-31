@@ -22,6 +22,15 @@ internal data class RpcHeader(val op: String, val id: String = "", val index: In
         const val FINISH = "finish"
         const val CHUNK = "chunk"
         const val CANCEL = "cancel"
+
+        /** Hız ölçümü: gövde atılır. */
+        const val PROBE = "probe"
+        const val DIRECT_CAPS = "direct-caps"
+        const val DIRECT_HOST = "direct-host"
+        const val DIRECT_JOIN = "direct-join"
+        /** Gönderici, alıcının açtığı ağa ulaştı. */
+        const val DIRECT_READY = "direct-ready"
+        const val DIRECT_END = "direct-end"
     }
 }
 

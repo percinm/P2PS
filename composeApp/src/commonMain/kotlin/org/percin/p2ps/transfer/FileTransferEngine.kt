@@ -3,9 +3,11 @@ package org.percin.p2ps.transfer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
@@ -33,6 +35,8 @@ import org.percin.p2ps.network.PeerApi
 import org.percin.p2ps.picker.PickedFile
 import org.percin.p2ps.picker.openFileSource
 import org.percin.p2ps.picker.toBatchEntry
+import org.percin.p2ps.direct.DirectGrants
+import org.percin.p2ps.direct.DirectSender
 import org.percin.p2ps.secure.SecureClient
 import org.percin.p2ps.secure.SecureException
 import org.percin.p2ps.secure.SecureLink
@@ -81,12 +85,17 @@ class FileTransferEngine(
     private val fileSystem: FileSystem = FileSystem.SYSTEM,
     private val sessionIdleTimeoutMs: Long = P2PConfig.SESSION_IDLE_TIMEOUT_MS,
     private val partials: PartialStore = PartialStore(null),
-    /** Ayarlardaki eşleştirme kodu. Boş/null ise yalnızca kullanıcı onayı yeterlidir. */
     private val secureClient: SecureClient? = null,
     /** "Her zaman şifreli" ayarı: şifresiz gönderilmez ve şifresiz istekler reddedilir. */
     private val requireEncryption: () -> Boolean = { false },
+    private val directSender: DirectSender? = null,
+    private val resolvePeer: (String) -> Peer? = { null },
+    private val searchPeers: () -> Unit = {},
+    private val reconnectMs: Long = P2PConfig.RECONNECT_TIMEOUT_MS,
+    private val directMinBytes: Long = P2PConfig.DIRECT_MIN_BYTES,
+    /** Ayarlardaki eşleştirme kodu. Boş/null ise yalnızca kullanıcı onayı yeterlidir. */
     private val pairingCodeProvider: () -> String? = { null }
-) {
+) : DirectGrants {
     private val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
 
     /** Alıcı tarafı ilerleme / hata olayları (UI dinler). */
@@ -140,6 +149,13 @@ class FileTransferEngine(
 
     private fun pairingCode(): String? = pairingCodeProvider()?.takeIf { it.isNotBlank() }
 
+    /**
+     * Gönderilecek kod jetonu. Şifresiz gönderimde hiç yollanmaz: ağı dinleyen biri kısa bir kodu jetondan
+     * bir saniyede bulabilir.
+     */
+    private fun authFor(route: TransferRoute, subject: String): String? =
+        if (route.link == null) null else pairingCode()?.let { pairingAuthToken(it, selfId, subject) }
+
     private fun clearActive(sessionId: String) {
         activeReceiveSessionId.update { if (it == sessionId) null else it }
     }
@@ -163,13 +179,46 @@ class FileTransferEngine(
         )
     }
 
-    private class Route(val peer: Peer, val link: SecureLink?)
+    /** Gönderirken ağla ilgili bilgi ("duraklatıldı", "eski ağa dönülüyor"); söylenecek bir şey yoksa null. */
+    val sendNotice = MutableStateFlow<String?>(null)
+    private val currentRoute = MutableStateFlow<TransferRoute?>(null)
+
+    private suspend fun secureLink(peer: Peer): SecureLink =
+        (secureClient ?: throw SecureException("Şifreli gönderim kullanılamıyor")).connect(peer)
 
     /** Şifreli kanal kurulamazsa hata fırlatır; şifresize dönmez. */
-    private suspend fun openRoute(peer: Peer, encrypt: Boolean): Route {
-        if (!encrypt && !requireEncryption()) return Route(peer, null)
-        val client = secureClient ?: throw SecureException("Şifreli gönderim kullanılamıyor")
-        return Route(peer, client.connect(peer))
+    private suspend fun openRoute(peer: Peer, encrypt: Boolean) = TransferRoute(
+        original = peer,
+        link = if (encrypt || requireEncryption()) secureLink(peer) else null,
+        direct = directSender, openControl = ::secureLink, resolve = resolvePeer, ping = api::ping,
+        reconnectMs = reconnectMs, search = searchPeers, onNotice = { sendNotice.value = it }
+    )
+
+    /** Alıcı onayladıktan sonra çağrılır: istenmişse ve değecek büyüklükteyse önce hızlı ağa geçilir. */
+    private suspend fun started(route: TransferRoute, id: String, direct: Boolean, bytes: Long) {
+        route.grantId = id
+        currentRoute.value = route
+        if (!direct || directSender == null) return
+        if (bytes >= directMinBytes) switchNetwork(route, true).join()
+        else route.notice("Aktarım küçük olduğu için mevcut ağdan gidiyor.")
+    }
+
+    private suspend fun closeRoute(route: TransferRoute) {
+        currentRoute.compareAndSet(route, null)
+        route.close()
+    }
+
+    /** Aktarım sürerken açılıp kapatılabilir; süren aktarım yoksa bir şey yapmaz. */
+    fun setDirect(on: Boolean) {
+        switchNetwork(currentRoute.value ?: return, on)
+    }
+
+    private fun switchNetwork(route: TransferRoute, on: Boolean): Job {
+        val previous = route.switching
+        return scope.launch {
+            previous?.cancelAndJoin()   // hızlıca açıp kapatınca son seçim geçerli olur
+            if (on) route.goDirect() else route.goHome()
+        }.also { route.switching = it }
     }
 
     /** Tek dosya gönderir. Başarısızlıkta hata fırlatır. */
@@ -178,19 +227,25 @@ class FileTransferEngine(
         metadata: FileMetadata,
         file: PickedFile,
         encrypt: Boolean = false,
+        direct: Boolean = false,
         onProgress: (TransferState) -> Unit
     ) = withContext(Dispatchers.Default) {
         val route = openRoute(peer, encrypt)
         var sessionId: String? = null
         val tracker = ProgressTracker(metadata.totalSize, 0L, onProgress)
         try {
-            sendOneFile(route, metadata, file, null, tracker) { sessionId = it }
+            sendOneFile(route, metadata, file, null, tracker, direct) { id, left ->
+                sessionId = id
+                started(route, id, direct, left)
+            }
         } catch (e: Exception) {
             sessionId?.let {
                 tracker.flush()
                 if (e is CancellationException) notifyCancel(route, it)
             }
             throw e
+        } finally {
+            closeRoute(route)
         }
     }
 
@@ -204,21 +259,22 @@ class FileTransferEngine(
         isSent: (PickedFile) -> Boolean = { false },
         onFileSent: suspend (PickedFile) -> Unit = {},
         encrypt: Boolean = false,
+        direct: Boolean = false,
         onProgress: (TransferState) -> Unit
     ): List<PickedFile> = withContext(Dispatchers.Default) {
         val (sent, rest) = files.partition(isSent)
         if (rest.isEmpty()) return@withContext emptyList()
         val entries = rest.map { it.toBatchEntry() }
         val route = openRoute(peer, encrypt)
-        val code = pairingCode()
         val res = api.startBatch(
-            peer, BatchStartRequest(selfId, entries, code?.let { pairingAuthToken(it, selfId, manifestHash(entries)) }), route.link
+            peer, BatchStartRequest(selfId, entries, authFor(route, manifestHash(entries)), direct), route.link
         ).getOrThrow()
         if (!res.accepted) throw TransferRejectedException(res.reason)
 
         val skipped = mutableListOf<PickedFile>()
         val tracker = ProgressTracker(files.sumOf { it.size }, sent.sumOf { it.size }, onProgress)
         try {
+            started(route, res.batchId, direct, rest.sumOf { it.size })
             rest.forEachIndexed { i, file ->
                 ensureActive()
                 tracker.startFile(sent.size + i + 1, files.size, file.name)
@@ -233,11 +289,11 @@ class FileTransferEngine(
                     skipped.add(file)
                     tracker.skip(file.size)
                 } else {
-                    sendOneFile(route, metadata, file, res.batchId, tracker) {}
+                    sendOneFile(route, metadata, file, res.batchId, tracker) { _, _ -> }
                     onFileSent(file)
                 }
             }
-            api.finishBatch(peer, res.batchId, route.link)
+            api.finishBatch(route.peer, res.batchId, route.link)
             if (skipped.size == rest.size) throw Exception("Seçilen dosyalar okunamadı")
             skipped
         } catch (e: Exception) {
@@ -245,42 +301,52 @@ class FileTransferEngine(
             // Alıcı kendisi durdurduysa zaten biliyor; diğer hatalarda boşuna beklemesin.
             if (e !is PeerAbortedException && e !is TransferRejectedException) notifyCancel(route, res.batchId)
             throw e
+        } finally {
+            closeRoute(route)
         }
     }
 
     /** İptal edilmiş coroutine içinde de gönderilebilsin diye NonCancellable. */
-    private suspend fun notifyCancel(route: Route, id: String) {
+    private suspend fun notifyCancel(route: TransferRoute, id: String) {
         withContext(NonCancellable) {
             withTimeoutOrNull(3_000) { api.cancelTransfer(route.peer, id, route.link) }
         }
     }
 
+    /** [onSession]: oturum kimliği ve gönderilecek bayt; parçalar bundan sonra yola çıkar. */
     private suspend fun sendOneFile(
-        route: Route,
+        route: TransferRoute,
         metadata: FileMetadata,
         file: PickedFile,
         batchId: String?,
         tracker: ProgressTracker,
-        onSession: (String) -> Unit
+        direct: Boolean = false,
+        onSession: suspend (String, Long) -> Unit
     ) {
-        val code = pairingCode()
-        val startRes = api.startTransferSession(
-            route.peer,
-            TransferStartRequest(
-                requesterId = selfId,
-                fileMetadata = metadata,
-                batchId = batchId,
-                relativePath = file.relativePath,
-                auth = code?.let { pairingAuthToken(it, selfId, metadata.id) }
-            ),
-            route.link
-        ).getOrThrow()
+        val request = TransferStartRequest(
+            requesterId = selfId,
+            fileMetadata = metadata,
+            batchId = batchId,
+            relativePath = file.relativePath,
+            auth = authFor(route, metadata.id),
+            direct = direct
+        )
+        var recoveries = 0
+        var at = route.ready()
+        var started = api.startTransferSession(at.peer, request, route.link)
+        // Toplu aktarımda onay zaten verildi, kopan istek yinelenebilir. Tek dosyada kullanıcıya ikinci kez sorulmaz.
+        while (batchId != null && started.exceptionOrNull()?.isNetworkError() == true && recoveries++ < MAX_RECOVERIES && route.recover(at)) {
+            at = route.ready()
+            started = api.startTransferSession(at.peer, request, route.link)
+        }
+        val startRes = started.getOrThrow()
         if (!startRes.accepted) throw TransferRejectedException(startRes.reason)
         val sid = startRes.sessionId
-        onSession(sid)
 
         val acked = startRes.receivedChunks.filter { it in 0 until metadata.totalChunks }.toSet()
-        tracker.skip(acked.sumOf { chunkLengthFor(it, metadata.totalSize, metadata.chunkSize).toLong() })
+        val ackedBytes = acked.sumOf { chunkLengthFor(it, metadata.totalSize, metadata.chunkSize).toLong() }
+        tracker.skip(ackedBytes)
+        onSession(sid, metadata.totalSize - ackedBytes)
 
         val queue = Channel<Int>(Channel.UNLIMITED)
         for (idx in 0 until metadata.totalChunks) if (idx !in acked) queue.trySend(idx)
@@ -300,7 +366,7 @@ class FileTransferEngine(
     }
 
     private suspend fun sendOneChunk(
-        route: Route,
+        route: TransferRoute,
         sessionId: String,
         file: PickedFile,
         metadata: FileMetadata,
@@ -311,21 +377,38 @@ class FileTransferEngine(
         val data = readChunk(file, offset, length)
         val sha = data.toByteString().sha256().hex()
 
-        var lastErr = ""
-        for (attempt in 1..MAX_ATTEMPTS) {
-            val result = api.sendChunk(route.peer, sessionId, idx, data, sha, route.link)
+        var attempt = 0
+        var recoveries = 0
+        while (true) {
+            val at = route.ready()
+            val result = route.untilMoved(at) { SendOutcome(api.sendChunk(at.peer, sessionId, idx, data, sha, route.link)) }?.result ?: continue
             val ack = result.getOrNull()
             if (ack?.success == true) return
             if (ack?.fatal == true) {
                 throw PeerAbortedException(ack.errorMessage ?: "Karşı taraf transferi durdurdu")
             }
-            lastErr = ack?.errorMessage
-                ?: result.exceptionOrNull()?.rootCauseMessage()
-                ?: "Bağlantı hatası"
-            delay(500L * attempt)
+            if (route.changedSince(at)) {   // istek ağ değişirken koptu; yeni ağdan yinelenir
+                attempt = 0
+                continue
+            }
+            val error = result.exceptionOrNull()
+            ++attempt
+            // Ağ kopmuşsa aynı adresi zorlamak yerine cihazın yeniden görünmesi beklenir.
+            if (attempt > 1 && error?.isNetworkError() == true) {
+                if (recoveries < MAX_RECOVERIES && route.recover(at)) {
+                    delay(500L * recoveries++)
+                    attempt = 0
+                    continue
+                }
+            } else if (attempt < MAX_ATTEMPTS) {
+                delay(500L * attempt)
+                continue
+            }
+            throw Exception("Parça $idx gönderilemedi ($MAX_ATTEMPTS deneme): ${ack?.errorMessage ?: error?.rootCauseMessage() ?: "Bağlantı hatası"}")
         }
-        throw Exception("Parça $idx gönderilemedi ($MAX_ATTEMPTS deneme): $lastErr")
     }
+
+    private class SendOutcome(val result: Result<ChunkAck>)
 
     private fun readChunk(file: PickedFile, offset: Long, length: Int): ByteArray {
         val source = openFileSource(file, offset).buffer()
@@ -437,16 +520,43 @@ class FileTransferEngine(
         if (!encrypted && requireEncryption()) return reject(ENCRYPTION_REQUIRED)
         val meta = req.fileMetadata
         validateMetadata(meta)?.let { return reject(it) }
-        checkSender(host, req.requesterId, meta.id, req.auth)?.let { return reject(it) }
+        checkSender(host, req.requesterId, meta.id, req.auth, encrypted)?.let { return reject(it) }
         val relative = req.savedPath() ?: return reject("Geçersiz dosya yolu")
 
         if (req.batchId != null) return acceptBatchFile(req.batchId, req, BatchEntry(relative, meta.totalSize), encrypted)
 
         val basePath = resolveInside(downloadDir, relative)
             ?: return reject("Dosya yolu indirme klasörünün dışına çıkıyor")
-        askUser(IncomingRequest(req.requesterId, listOf(BatchEntry(relative, meta.totalSize)), encrypted), host)
-            ?.let { return reject(it) }
-        return openSession(basePath, meta, null)
+        val request = IncomingRequest(req.requesterId, listOf(BatchEntry(relative, meta.totalSize)), encrypted, req.direct)
+        askUser(request, host)?.let { return reject(it) }
+        return openSession(basePath, meta, null).also { if (it.accepted) remember(it.sessionId, request) }
+    }
+
+    // ── Hızlı doğrudan bağlantı izni ─────────────────────────────────────────
+
+    private class Grant(val senderId: String, var direct: Boolean)
+    private val grants = mutableMapOf<String, Grant>()
+
+    private suspend fun remember(id: String, request: IncomingRequest) = sessionMutex.withLock {
+        grants[id] = Grant(request.requesterId, request.allowDirect)
+        if (grants.size > MAX_REMEMBERED) grants.remove(grants.keys.first())
+    }
+
+    private fun isOpenLocked(id: String) = id in activeSessions || id in batches
+
+    override suspend fun isGranted(id: String, senderId: String): Boolean? = sessionMutex.withLock {
+        grants[id]?.takeIf { it.senderId == senderId && isOpenLocked(id) }?.direct
+    }
+
+    override suspend fun grant(id: String) = sessionMutex.withLock { grants[id]?.direct = true }
+
+    override suspend fun idleMs(id: String): Long? =
+        sessionMutex.withLock { batches[id]?.idleMs() ?: activeSessions[id]?.idleMs() }
+
+    override suspend fun touch(id: String) = sessionMutex.withLock {
+        batches[id]?.touch()
+        activeSessions[id]?.touch()
+        Unit
     }
 
     /** Dosya listesini kullanıcıya bir kez sorar; onaylanırsa dosyalar [BatchStartResponse.batchId] ile gelir. */
@@ -457,17 +567,19 @@ class FileTransferEngine(
         if (req.files.isEmpty()) return reject("Dosya listesi boş")
         if (req.files.size > P2PConfig.MAX_BATCH_FILES) return reject("Tek seferde en fazla ${P2PConfig.MAX_BATCH_FILES} dosya gönderilebilir")
         if (req.files.any { it.size !in 0L..P2PConfig.MAX_FILE_SIZE }) return reject("Geçersiz dosya boyutu")
-        checkSender(host, req.requesterId, manifestHash(req.files), req.auth)?.let { return reject(it) }
+        checkSender(host, req.requesterId, manifestHash(req.files), req.auth, encrypted)?.let { return reject(it) }
         val files = req.files.map {
             val path = PathSanitizer.safeRelativePath(it.path, null)
             if (path == null || resolveInside(downloadDir, path) == null) return reject("Geçersiz dosya yolu")
             BatchEntry(path, it.size)
         }
 
-        askUser(IncomingRequest(req.requesterId, files, encrypted), host)?.let { return reject(it) }
+        val request = IncomingRequest(req.requesterId, files, encrypted, req.direct)
+        askUser(request, host)?.let { return reject(it) }
 
         val batch = IncomingBatch("bat_" + newToken(), req.requesterId, downloadDir, files, encrypted)
         sessionMutex.withLock { batches[batch.id] = batch }
+        remember(batch.id, request)
         activeReceiveSessionId.value = batch.id
         watchIdle(batch)
         return BatchStartResponse(batch.id, true)
@@ -483,7 +595,11 @@ class FileTransferEngine(
             val b = batches[batchId]?.takeIf { it.requesterId == req.requesterId && it.encrypted == encrypted }
                 ?: return reject(if (batchId in cancelledByReceiver.value) CANCELLED_BY_RECEIVER else "Toplu aktarım oturumu kapanmış")
             b.touch()
-            if (b.session != null) return reject("Önceki dosya henüz bitmedi")
+            b.session?.let { open ->
+                // Yanıtı yolda kaybolan istek yinelendi: aynı oturum sürer.
+                if (open.metadata == req.fileMetadata && b.current == entry) return TransferStartResponse(open.sessionId, true, receivedChunks = open.snapshot())
+                return reject("Önceki dosya henüz bitmedi")
+            }
             if (!b.take(entry)) return reject("Dosya onaylanan listede yok: ${entry.path}")
             b
         }
@@ -496,9 +612,10 @@ class FileTransferEngine(
     }
 
     /** Bekletme süresi ve eşleştirme kodu denetimi. Sorun yoksa null, varsa ret nedeni. */
-    private suspend fun checkSender(host: String, requesterId: String, subject: String, auth: String?): String? {
+    private suspend fun checkSender(host: String, requesterId: String, subject: String, auth: String?, encrypted: Boolean): String? {
         limiter.waitSeconds(host)?.let { return "Çok sık istek gönderildi, $it saniye sonra yeniden deneyin" }
         val code = pairingCode() ?: return null
+        if (!encrypted) return CODE_NEEDS_ENCRYPTION
         if (auth == pairingAuthToken(code, requesterId, subject)) return null
         limiter.failed(host)
         return "Eşleştirme kodu uyuşmuyor"
@@ -783,11 +900,14 @@ class FileTransferEngine(
     private companion object {
         const val CONCURRENCY = 4
         const val MAX_ATTEMPTS = 3
+        /** Bir parça için bağlantının geri gelmesi kaç kez beklenir. */
+        const val MAX_RECOVERIES = 5
         const val MAX_SESSIONS = 16
         /** Bitmiş / iptal edilmiş oturumlardan kaçının kimliği hatırlanır. */
         const val MAX_REMEMBERED = 1_000
         const val SAMPLE = 64L * 1024
         const val ENCRYPTION_REQUIRED = "Bu cihaz yalnızca şifreli gönderim kabul ediyor. Gönderirken \"Şifreli gönder\"i açın (gerekiyorsa uygulamayı güncelleyin)."
+        const val CODE_NEEDS_ENCRYPTION = "Bu cihaz eşleştirme kodu kullanıyor ve yalnızca şifreli gönderim kabul ediyor. Gönderirken \"Şifreli gönder\"i açın (gerekiyorsa uygulamayı güncelleyin)."
         const val CANCELLED_BY_RECEIVER = "Alıcı transferi iptal etti"
         const val SENDER_SILENT = "Gönderici yanıt vermiyor. Dosya yeniden gönderilirse kaldığı yerden devam eder."
     }

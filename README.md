@@ -16,8 +16,9 @@ Android, Windows, macOS ve Linux için tek kod tabanıyla, Kotlin Multiplatform 
 - **Dosya, çoklu dosya ve klasör gönderir.** Klasör yapısı korunur, alıcı bütün liste için bir kez onay verir.
 - **Kaldığı yerden devam eder.** Bağlantı kopsa ya da uygulama kapansa bile gönderim sürdürülebilir. Klasör bu arada değiştiyse yalnızca yeni, değişen ve eksik dosyalar gider.
 - **Dosyaları bozmaz.** Her parça SHA-256 ile doğrulanır. Var olan bir dosyanın üzerine yazılmaz, yenisi `ad (1).uzantı` olarak kaydedilir.
-- **Onaysız dosya almaz.** Her aktarımı alıcı onaylar. İsteğe bağlı eşleştirme koduyla tanımadığınız cihazların istekleri baştan reddedilir.
+- **Onaysız dosya almaz.** Her aktarımı alıcı onaylar. İsteğe bağlı eşleştirme koduyla tanımadığınız cihazların istekleri baştan reddedilir (kod yalnızca şifreli gönderimde çalışır).
 - **İsterseniz şifreli gönderir.** Dosyanın içeriği, adı ve istekler şifrelenir. İki cihaz ilk seferde ekrandaki 6 haneli kod karşılaştırılarak doğrulanır, sonra bir daha sorulmaz.
+- **İsterseniz modemi atlar.** "Hızlı doğrudan bağlantı" açıkken 100 MB ve üstündeki aktarımlar için iki cihaz arasında geçici bir 6 ya da 5 GHz Wi-Fi kurulur, bitince eski ağa dönülür.
 - **Açık ve koyu tema.**
 
 > [!WARNING]
@@ -64,6 +65,25 @@ Windows'ta komutları `.\gradlew` ile başlatın.
 
 Aktarım yarıda kalırsa gönderen cihazdaki **Yarım kalanlar** kartından **Devam et**'e basın.
 
+### Hızlı doğrudan bağlantı
+
+**Gönder** ekranındaki "Şifreli gönder"in altındaki anahtarla açılıp kapatılır, aktarım sürerken de değiştirilebilir. Varsayılan olarak kapalıdır.
+
+- İki cihazın ortak desteklediği en yüksek bant seçilir: önce 6 GHz, yoksa 5 GHz. Ağ değişirken aktarım durur, sonra kendiliğinden sürer.
+- Kurulamazsa, alıcı izin vermezse ya da yeni ağ daha hızlı çıkmazsa aktarım mevcut ağdan sürer.
+- **Aktarım bitene kadar cihazlardan birinin interneti kesilebilir.** Bitince, iptal edilince ya da bağlantı kopunca eski Wi-Fi'a dönülür.
+- İlk kullanımda iki ekrandaki 6 haneli kod karşılaştırılır. Sistem ayrıca ağa katılmak için izin sorabilir.
+
+| Sistem | Yayın açabilir | Katılabilir |
+| --- | --- | --- |
+| Android 10 ve üzeri | 5 GHz (6 GHz: Android 16 ve destekleyen cihaz) | Evet |
+| Windows 10 ve 11 | Mobil etkin nokta destekleniyorsa | Evet |
+| Linux (NetworkManager) | 5 GHz, kart destekliyorsa | Evet |
+| macOS | Kullanıcı açar (İnternet Paylaşımı, kablolu internet gerekir) | Evet |
+| iOS | Kullanıcı açar (Kişisel Erişim Noktası) | "Hotspot Configuration" yetkisi eklenirse |
+
+Apple, uygulamaların yayın açmasına izin vermez. Karşı cihaz da yayın açamıyorsa P2PS erişim noktasının adını ve şifresini sorar, nasıl açılacağını gösterir; karşı cihaz kendiliğinden bağlanır. Bitince erişim noktasını kapatmak size kalır, uygulama hatırlatır. iPhone'da "Uyumluluğu En Üst Düzeye Çıkar" açıksa ağ 2,4 GHz'e düşer ve hız kazancı olmaz.
+
 ### Cihaz görünmüyorsa
 
 - **Güvenlik duvarı:** Windows'ta uygulama ilk açılışta izin ister. Kuralları elle eklemek için `setup-firewall.ps1` dosyasını yönetici olarak çalıştırın. İzin yalnızca yerel ağ için geçerlidir.
@@ -101,6 +121,7 @@ Testler gerçek HTTP bağlantısı üzerinden aktarım, kesinti ve devam etme se
 
 ## Bilinen sınırlar
 
+- Hızlı doğrudan bağlantı yenidir ve henüz gerçek cihazlar arasında denenmemiştir. iPhone'un başka bir ağa katılması için gereken Apple yetkisi projede ekli değildir, bu yüzden iki iPhone arasında kullanılamaz.
 - Şifreli gönderim için iki cihazda da bu özelliği içeren sürüm olmalıdır.
 - Şifreli gönderimde de ağı izleyen biri hangi iki cihazın konuştuğunu, cihaz adlarını (keşif şifresizdir) ve yaklaşık veri miktarını görebilir.
 - Android 15 ve üzerinde sistem, arka plandaki aktarım servisine günde toplam 6 saat izin verir.

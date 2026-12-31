@@ -79,6 +79,12 @@ class ScreensRenderTest {
                 selection = one; selectedPeer = peers[0]; isTransferring = true
                 transferStatus = "Gönderiliyor"; transferProgress = 0.48f; transferSpeed = 18_400_000
             }
+            send("gonder-hizli-$s", wide) { selection = one; selectedPeer = peers[0]; direct = true }
+            send("gonderiliyor-hizli-$s", wide) {
+                selection = one; selectedPeer = peers[0]; isTransferring = true; direct = true
+                networkNotice = "Hızlı doğrudan bağlantı açık. Bitince eski Wi-Fi'a dönülecek."
+                transferStatus = "Gönderiliyor"; transferProgress = 0.48f; transferSpeed = 88_400_000
+            }
         }
         send("gonder-bos-dar", false, emptyList()) {}
         send("gonder-bos-genis", true) {}
@@ -130,8 +136,8 @@ class ScreensRenderTest {
     fun settingsScreen() {
         val settings = SettingsManager(MemoryStore())
         val trust = TrustStore(settings).apply { add("1", "Salon bilgisayarı", ByteArray(65)); add("2", "Ayşe iPhone", ByteArray(65)) }
-        shot("ayarlar-dar") { AppFrame(Page.SETTINGS, self, {}) { SettingsPage(settings, trust, true) {} } }
-        shot("ayarlar-genis", true) { AppFrame(Page.SETTINGS, self, {}) { SettingsPage(settings, TrustStore(SettingsManager(MemoryStore())), false) {} } }
+        shot("ayarlar-dar") { AppFrame(Page.SETTINGS, self, {}) { SettingsPage(settings, trust, true, {}, true, true) {} } }
+        shot("ayarlar-genis", true) { AppFrame(Page.SETTINGS, self, {}) { SettingsPage(settings, TrustStore(SettingsManager(MemoryStore())), false, {}, false, true) {} } }
     }
 
     @Test
@@ -139,6 +145,11 @@ class ScreensRenderTest {
         for (wide in listOf(false, true)) shot("dogrulama-${if (wide) "genis" else "dar"}", wide) { PairingScreen(PairingPrompt("482913", "Salon bilgisayarı")) {} }
         send("gonder-sifreli-dar", false) { selection = one; selectedPeer = peers[0]; encrypt = true }
         send("gonder-hep-sifreli-dar", false) { selection = one; selectedPeer = peers[0]; alwaysEncrypt = true }
+        val guide = org.percin.p2ps.direct.MacHotspotGuide
+        val login = org.percin.p2ps.direct.HotspotLogin("Ayşe'nin Mac'i", "ornek-sifre")
+        shot("erisim-gir-dar") { HotspotEnterScreen(org.percin.p2ps.direct.HotspotStep.Enter(login), guide) }
+        shot("erisim-ac-dar") { HotspotOpenScreen(org.percin.p2ps.direct.HotspotStep.Open(login), guide) }
+        shot("istek-hizli-dar") { IncomingRequestScreen("Salon bilgisayarı", IncomingRequest("1", listOf(BatchEntry("video.mp4", 2_600_000_000)), direct = true), "/storage/emulated/0/Download/P2PS") {} }
         shot("istek-sifreli-dar") { IncomingRequestScreen("Salon bilgisayarı", IncomingRequest("1", listOf(BatchEntry("sunum.pdf", 13_000_000)), encrypted = true), "/storage/emulated/0/Download/P2PS") {} }
     }
 

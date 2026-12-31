@@ -16,17 +16,34 @@ import kotlinx.io.IOException
 import okio.ByteString.Companion.decodeBase64
 import org.percin.p2ps.P2PConfig
 import org.percin.p2ps.model.Peer
+import kotlin.concurrent.Volatile
 
 /** Bir cihaza açılmış şifreli kanal. Her aktarımda yenisi kurulur. */
 class SecureLink internal constructor(
     private val http: HttpClient,
-    private val baseUrl: String,
+    @Volatile private var baseUrl: String,
     private val id: ByteArray,
     private val session: SecureSession
 ) {
-    internal suspend fun call(header: RpcHeader, body: ByteArray = ByteArray(0), timeoutMs: Long = 30_000): ByteArray {
+    /** Aynı oturum başka bir ağdaki adresten sürer; karşı tarafın kimliğini anahtarlar kanıtlamaya devam eder. */
+    internal fun moveTo(peer: Peer) { baseUrl = peer.baseUrl }
+
+    internal suspend fun call(header: RpcHeader, body: ByteArray = ByteArray(0), timeoutMs: Long = 30_000): ByteArray =
+        RpcFrame.parseReply(exchange(baseUrl, header, body, timeoutMs))
+
+    /** [peer] adresindeki cihaz gerçekten bu oturumun karşı ucu mu? Yanıtı ancak anahtarları bilen üretebilir. */
+    internal suspend fun answersAt(peer: Peer): Boolean = try {
+        exchange(peer.baseUrl, RpcHeader(RpcHeader.PROBE), ByteArray(0), 4_000)
+        true
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        false
+    }
+
+    private suspend fun exchange(url: String, header: RpcHeader, body: ByteArray, timeoutMs: Long): ByteArray {
         val packet = session.seal(RpcFrame.request(header, body), id)
-        val response = http.post("$baseUrl/secure/rpc") {
+        val response = http.post("$url/secure/rpc") {
             timeout { requestTimeoutMillis = timeoutMs; socketTimeoutMillis = timeoutMs }
             contentType(ContentType.Application.OctetStream)
             setBody(id + packet)
@@ -34,14 +51,13 @@ class SecureLink internal constructor(
         if (response.status != HttpStatusCode.OK) throw SecureException("Şifreli bağlantı kapandı. Yeniden göndermeyi deneyin.")
         // Yanıt, isteğin sayacına bağlıdır; ağdaki biri iki yanıtın yerini değiştiremez.
         val sealed = response.readRawBytes()
-        val plain = try {
+        return try {
             session.open(sealed, packet.copyOf(SecureSession.COUNTER_SIZE))
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
             throw SecureException("Yanıt yolda değiştirilmiş, güvenlik için kullanılmadı")
         }
-        return RpcFrame.parseReply(plain)
     }
 }
 

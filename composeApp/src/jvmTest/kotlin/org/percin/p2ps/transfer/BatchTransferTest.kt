@@ -95,8 +95,11 @@ class BatchTransferTest : TransferPairTest() {
         assertFalse(receiver.acceptTransfer(req("x/a.bin", testContent(39_999)), out.path).accepted)
         assertFalse(receiver.acceptTransfer(req("x/a.bin", from = "başkası"), out.path).accepted)
         assertFalse(receiver.acceptTransfer(req("x/a.bin", batch = "bat_uydurma"), out.path).accepted)
-        assertTrue(receiver.acceptTransfer(req("x/a.bin"), out.path).accepted)
-        assertFalse(receiver.acceptTransfer(req("x/a.bin"), out.path).accepted)   // ikinci kez
+        val first = receiver.acceptTransfer(req("x/a.bin"), out.path)
+        assertTrue(first.accepted)
+        // Yanıtı yolda kaybolan istek yinelenirse aynı oturum döner, yeni dosya açılmaz.
+        assertEquals(first.sessionId, receiver.acceptTransfer(req("x/a.bin"), out.path).sessionId)
+        assertFalse(receiver.acceptTransfer(req("x/a.bin").let { it.copy(fileMetadata = it.fileMetadata.copy(id = "baska")) }, out.path).accepted)   // başka içerik
         assertEquals(1, prompts.size)
     }
 

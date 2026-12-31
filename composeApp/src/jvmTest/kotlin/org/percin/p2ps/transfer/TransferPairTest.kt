@@ -35,18 +35,23 @@ abstract class TransferPairTest {
     protected val receiverTrust = TrustStore(SettingsManager(MemoryStore()))
     protected val senderCodes = PairingPrompts(timeoutMs = 5_000)
     protected val receiverCodes = PairingPrompts(timeoutMs = 5_000)
+    protected open val receiverIdleMs: Long get() = 1_500
     @Volatile protected var senderAlways = false
     @Volatile protected var receiverAlways = false
     protected val sender = FileTransferEngine(
         PeerApi(client), "sender", secureClient = SecureClient(client, senderTrust, "sender", "Gönderen", senderCodes), requireEncryption = { senderAlways }
     )
-    protected val receiver = FileTransferEngine(PeerApi(client), "receiver", sessionIdleTimeoutMs = 1_500, requireEncryption = { receiverAlways }, partials = PartialStore(File(out.parentFile, "kayit-$port/partials.json").path.toPath()))
+    protected val receiver = FileTransferEngine(PeerApi(client), "receiver", sessionIdleTimeoutMs = receiverIdleMs, requireEncryption = { receiverAlways }, partials = PartialStore(File(out.parentFile, "kayit-$port/partials.json").path.toPath()))
     protected val chunks = AtomicInteger()
     protected var beforeChunk: (Int) -> Unit = {}
     protected val prompts = CopyOnWriteArrayList<IncomingRequest>()
     protected val states = CopyOnWriteArrayList<TransferState>()
     protected val ui = CoroutineScope(Dispatchers.Default)
-    protected val server = P2PServer("receiver", "Alıcı", port, SecureServer(receiverTrust, "receiver", "Alıcı", receiverCodes)).apply {
+    private val receiverSecure = SecureServer(receiverTrust, "receiver", "Alıcı", receiverCodes)
+    protected val server = receiverServer(port)
+
+    /** Aynı alıcının sunucusu; başka portla çağrılırsa cihaz adres değiştirmiş olur. */
+    protected fun receiverServer(port: Int) = P2PServer("receiver", "Alıcı", port, receiverSecure).apply {
         onTransferRequest = { r, h, e -> receiver.acceptTransfer(r, out.path, h, e) }
         onBatchRequest = { r, h, e -> receiver.acceptBatch(r, out.path, h, e) }
         onBatchFinish = { receiver.finishBatch(it) }

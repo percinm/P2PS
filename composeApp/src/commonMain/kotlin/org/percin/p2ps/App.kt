@@ -19,6 +19,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import org.percin.p2ps.direct.DirectReceiver
+import org.percin.p2ps.direct.HotspotStep
+import org.percin.p2ps.direct.rememberDirectPermission
 import org.percin.p2ps.discovery.CANCELLED_BY_USER
 import org.percin.p2ps.discovery.DiscoveryViewModel
 import org.percin.p2ps.discovery.ReceiveUiState
@@ -80,7 +83,8 @@ fun P2PScreen(vm: DiscoveryViewModel, selfInfo: SelfInfo, transferEngine: FileTr
             selectFiles = vm::selectFiles, selectFolder = vm::selectFolder,
             send = vm::startSend, cancel = vm::cancelSend,
             resume = vm::resumePending, dismiss = vm::dismissPending,
-            refresh = vm::refresh, addByIp = vm::addManualPeer, clearIpError = vm::clearManualAddError
+            refresh = vm::refresh, addByIp = vm::addManualPeer, clearIpError = vm::clearManualAddError,
+            setDirect = vm::setDirect
         )
     }
 
@@ -90,6 +94,17 @@ fun P2PScreen(vm: DiscoveryViewModel, selfInfo: SelfInfo, transferEngine: FileTr
         key(prompt) { PairingScreen(prompt) { prompt.answer.complete(it) } }
         return
     }
+
+    vm.hotspot?.let { hotspot ->
+        when (val step = hotspot.step.collectAsStateWithLifecycle().value) {
+            is HotspotStep.Enter -> { key(step) { HotspotEnterScreen(step, hotspot.guide) }; return }
+            is HotspotStep.Open -> { HotspotOpenScreen(step, hotspot.guide); return }
+            HotspotStep.Close -> HotspotCloseDialog(hotspot.guide, hotspot::dismissClose)
+            null -> Unit
+        }
+    }
+
+    vm.directReceiver.collectAsStateWithLifecycle().value?.let { DirectConsentPrompt(it, vm) }
 
     val request = receiveState.pendingRequest
     // İstek ekranı çerçevenin üstüne binmez, yerine geçer: alttaki düğmelere dokunulamaz.
@@ -103,7 +118,10 @@ fun P2PScreen(vm: DiscoveryViewModel, selfInfo: SelfInfo, transferEngine: FileTr
                 transferEngine?.cancelTransfer(sessionId)
                 receiveState.fail(CANCELLED_BY_USER)
             }
-            Page.SETTINGS -> SettingsPage(settings, vm.trust, vm.sendUiState.alwaysEncrypt, vm::setAlwaysEncrypt)
+            Page.SETTINGS -> SettingsPage(
+                settings, vm.trust, vm.sendUiState.alwaysEncrypt, vm::setAlwaysEncrypt,
+                vm.sendUiState.direct, vm.sendUiState.directSupported, vm::setDirect
+            )
         }
     }
 
@@ -184,6 +202,25 @@ private fun ReceiveEvents(transferEngine: FileTransferEngine?, receiveState: Rec
             }
         }
     }
+}
+
+/** Gönderen, aktarım sürerken hızlı bağlantıyı açtı. */
+@Composable
+private fun DirectConsentPrompt(receiver: DirectReceiver, vm: DiscoveryViewModel) {
+    val consent = receiver.consent.collectAsStateWithLifecycle().value ?: return
+    val allow = rememberDirectPermission { consent.answer.complete(true) }
+    AlertDialog(
+        onDismissRequest = { consent.answer.complete(false) },
+        title = { Text("Hızlı bağlantıya geçilsin mi?") },
+        text = {
+            Text(
+                "${vm.trust.find(consent.senderId)?.name ?: "Gönderen cihaz"} aktarımı hızlandırmak için geçici bir Wi-Fi kurmak istiyor. " +
+                    "Aktarım bitene kadar bu cihazın interneti kesilebilir, sonra eski ağa dönülür."
+            )
+        },
+        confirmButton = { SmallButton("İzin ver", { allow() }) },
+        dismissButton = { LinkButton("Mevcut ağda kal", { consent.answer.complete(false) }) }
+    )
 }
 
 @Composable

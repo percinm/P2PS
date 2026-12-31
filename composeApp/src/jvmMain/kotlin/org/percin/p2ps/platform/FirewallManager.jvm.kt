@@ -11,7 +11,7 @@ private const val RULE_UDP = "P2PS_UDP_LAN"
 // Eski sürümlerin eklediği kurallar (son ikisi bütün adreslere açıktı); yeniden kurulumda silinir.
 private val LEGACY_RULES = listOf("P2PS Discovery", "P2PS HTTP", "P2PS_TCP", "P2PS_UDP")
 
-private fun isWindows(): Boolean =
+internal fun isWindows(): Boolean =
     System.getProperty("os.name").lowercase().contains("windows")
 
 fun isMac(): Boolean =

@@ -46,13 +46,23 @@ object PathSanitizer {
     /** Yazı yönünü değiştiren / görünmez karakterler: uzantıyı farklı gösterebilir ("gpj.exe" hilesi). */
     private fun isDeceptive(ch: Char): Boolean =
         ch.code in 0x7F..0x9F || ch.code == 0x061C || ch.code in 0x200B..0x200F ||
-            ch.code in 0x2028..0x202E || ch.code in 0x2066..0x2069 || ch.code == 0xFEFF
+            ch.code in 0x2028..0x202E || ch.code in 0x2060..0x206F || ch.code == 0xFEFF ||
+            ch.code == 0x00AD || ch.code == 0x034F || ch.code in 0x115F..0x1160 || ch.code in 0x17B4..0x17B5 ||
+            ch.code in 0x180B..0x180F || ch.code == 0x3164 || ch.code == 0xFFA0 || ch.code in 0xFFF0..0xFFFB
 
     /**
      * Uygulamanın kendi yardımcı dosyalarının uzantıları. Karşı taraf bu adla dosya bırakabilseydi sahte bir
      * "yarım kaldı" kaydıyla var olan bir dosyanın üzerine yazdırabilirdi.
      */
     private val reservedSuffixes = listOf(META_SUFFIX, PART_SUFFIX)
+
+    /**
+     * Windows'un aygıt saydığı adlar (uzantılısı da: `nul.txt`) ve klasörün görünümünü ya da sürücünün açılışını
+     * değiştiren sistem dosyaları. Dosya sonradan Windows'a taşınabileceği için her platformda geçerlidir.
+     */
+    private val deviceNames = Regex("(con|prn|aux|nul|conin\\$|conout\\$|(com|lpt)[0-9¹²³]) *(\\..*)?", RegexOption.IGNORE_CASE)
+    private val systemFiles = setOf("desktop.ini", "autorun.inf")
+    private fun isReserved(name: String) = deviceNames.matches(name) || name.lowercase() in systemFiles
 
     /** Karşı cihazın bildirdiği adı ekranda gösterilebilir hale getirir. */
     fun displayName(raw: String): String =
@@ -65,7 +75,8 @@ object PathSanitizer {
             for (ch in s) append(if (ch.code < 32 || ch in forbidden || isDeceptive(ch)) '_' else ch)
         }
         val name = replaced.trimEnd('.', ' ').ifEmpty { return null }
-        return if (reservedSuffixes.any { name.endsWith(it, ignoreCase = true) }) name + "_" else name
+        val safe = if (isReserved(name)) "_$name" else name
+        return if (reservedSuffixes.any { safe.endsWith(it, ignoreCase = true) }) safe + "_" else safe
     }
 
     /**

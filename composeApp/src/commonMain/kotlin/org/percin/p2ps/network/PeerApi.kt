@@ -8,6 +8,7 @@ import io.ktor.client.statement.*
 import io.ktor.http.*
 import kotlinx.coroutines.CancellationException
 import org.percin.p2ps.P2PConfig
+import org.percin.p2ps.direct.DirectCredentials
 import org.percin.p2ps.model.*
 import org.percin.p2ps.secure.RpcHeader
 import org.percin.p2ps.secure.SecureLink
@@ -60,6 +61,7 @@ class PeerApi(private val client: HttpClient) {
         when (res.status) {
             HttpStatusCode.OK -> res.body()
             HttpStatusCode.NotFound -> throw Exception("Karşı cihazdaki P2PS eski. Birden çok dosya göndermek için o cihazda da uygulamayı güncelleyin.")
+            HttpStatusCode.ServiceUnavailable -> throw Exception("Karşı cihaz şu an meşgul. Biraz sonra yeniden deneyin.")
             HttpStatusCode.PayloadTooLarge -> throw Exception("Dosya listesi çok uzun. Dosyaları birkaç seferde gönderin.")
             else -> throw Exception("Karşı cihaz isteği kabul etmedi (${res.status.value})")
         }
@@ -106,6 +108,15 @@ class PeerApi(private val client: HttpClient) {
             timeout { requestTimeoutMillis = 4_000; connectTimeoutMillis = 3_000 }
         }.body()
     }
+
+    /** Geçici ağa katılan cihaz, yayını açana adresini bildirir. */
+    suspend fun announceArrival(credentials: DirectCredentials): Boolean = safeCall {
+        client.post("http://${credentials.host}:${credentials.port}/direct/arrived") {
+            timeout { requestTimeoutMillis = 4_000; connectTimeoutMillis = 3_000 }
+            contentType(ContentType.Application.Json)
+            setBody(DirectArrival(credentials.token))
+        }.status == HttpStatusCode.OK
+    }.getOrDefault(false)
 
     /** Gönderici veya Alıcının transferi iptal etmesi halinde karşı tarafı uyarır */
     suspend fun cancelTransfer(peer: Peer, sessionId: String, link: SecureLink? = null): Result<Unit> = safeCall {

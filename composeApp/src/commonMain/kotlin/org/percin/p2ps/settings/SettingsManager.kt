@@ -1,5 +1,6 @@
 package org.percin.p2ps.settings
 
+import org.percin.p2ps.direct.HotspotLogin
 import org.percin.p2ps.discovery.getDownloadsDirectory
 
 /** Platformun kalıcı anahtar-değer deposu. */
@@ -40,6 +41,17 @@ class SettingsManager(private val store: SettingsStore = createSettingsStore()) 
     /** Açıksa dosyalar yalnızca şifreli gönderilir ve şifresiz istekler reddedilir. */
     fun getAlwaysEncrypt(): Boolean = read("always_encrypt") == "1"
     fun setAlwaysEncrypt(on: Boolean) = store.put("always_encrypt", if (on) "1" else "")
+
+    /** Büyük dosyalarda geçici, hızlı bir Wi-Fi kurulur (bkz. direct paketi). */
+    fun getDirectWifi(): Boolean = read("direct_wifi") == "1"
+    fun setDirectWifi(on: Boolean) = store.put("direct_wifi", if (on) "1" else "")
+
+    /** Kullanıcının kendi açtığı erişim noktası (bkz. ManualHotspot); yalnızca bu cihazda durur. */
+    fun getHotspot() = HotspotLogin(read("hotspot_name").orEmpty(), read("hotspot_pass").orEmpty())
+    fun setHotspot(login: HotspotLogin) {
+        store.put("hotspot_name", login.name)
+        store.put("hotspot_pass", login.passphrase)
+    }
 
     /** Bu cihazın kalıcı anahtarı ve doğrulanmış cihazlar (bkz. TrustStore). */
     fun getIdentityKey(): String? = read("identity_key")

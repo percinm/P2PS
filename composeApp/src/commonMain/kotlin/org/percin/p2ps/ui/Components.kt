@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import org.percin.p2ps.direct.rememberDirectPermission
 import kotlin.math.roundToInt
 
 @Composable
@@ -144,6 +145,21 @@ internal fun SwitchRow(title: String, help: String, checked: Boolean, enabled: B
             )
         )
     }
+}
+
+/** Hızlı doğrudan bağlantı anahtarı. [notice]: süren aktarımda ağın o anki durumu, açıklamanın yerine geçer. */
+@Composable
+internal fun DirectSwitch(on: Boolean, supported: Boolean = true, notice: String? = null, onChange: (Boolean) -> Unit) {
+    val askPermission = rememberDirectPermission { onChange(true) }
+    SwitchRow(
+        "Hızlı doğrudan bağlantı",
+        notice ?: when {
+            !on -> "Kapalı. Büyük dosyalarda modemi atlayıp 5 ya da 6 GHz Wi-Fi kurar."
+            !supported -> "Bu cihazda 5 ya da 6 GHz Wi-Fi bulunamadı. Aktarım mevcut ağdan gider."
+            else -> "100 MB ve üstünde geçici bir Wi-Fi kurulur. Bitene kadar internetiniz kesilebilir, sonra eski ağa dönülür."
+        },
+        checked = on
+    ) { if (it) askPermission() else onChange(false) }
 }
 
 /** Yuvarlak köşeli zemin üstünde büyük simge. */

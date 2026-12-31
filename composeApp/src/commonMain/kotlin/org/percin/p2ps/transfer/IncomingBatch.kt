@@ -11,8 +11,12 @@ class IncomingRequest(
     val files: List<BatchEntry>,
     /** Gönderen cihaz doğrulandı ve dosyalar şifreli gelecek. */
     val encrypted: Boolean = false,
+    /** Gönderici geçici, hızlı bir Wi-Fi'a geçmek istiyor. */
+    val direct: Boolean = false,
     val answer: CompletableDeferred<Boolean> = CompletableDeferred()
 ) {
+    /** Kullanıcının ağ değişikliğine izni; [answer]'dan önce ayarlanır. */
+    var allowDirect: Boolean = direct
     val title: String = titleFor(files.map { it.path })
     val totalSize: Long = files.sumOf { it.size }
 }
@@ -41,6 +45,10 @@ internal class IncomingBatch(
 
     /** Şu an alınan dosya; gönderici dosyaları sırayla yollar. */
     var session: ReceiverSession? = null
+
+    /** [session]'ın listedeki karşılığı. */
+    var current: BatchEntry? = null
+        private set
     var doneFiles = 0
         private set
     private var doneBytes = 0L
@@ -57,6 +65,7 @@ internal class IncomingBatch(
 
     fun take(entry: BatchEntry): Boolean {
         val n = remaining[entry] ?: return false
+        current = entry
         if (n == 1) remaining.remove(entry) else remaining[entry] = n - 1
         return true
     }

@@ -27,6 +27,12 @@ class SendUiState {
     /** Kullanıcının bu gönderim için seçimi; [alwaysEncrypt] açıksa önemsizdir. */
     var encrypt          by mutableStateOf(false)
     var alwaysEncrypt    by mutableStateOf(false)
+    /** Hızlı doğrudan bağlantı anahtarı; ayarlarda saklanır. */
+    var direct           by mutableStateOf(false)
+    /** Bu cihazda 5 ya da 6 GHz Wi-Fi bulunamadıysa false. */
+    var directSupported  by mutableStateOf(true)
+    /** Aktarım sürerken ağla ilgili bilgi. */
+    var networkNotice    by mutableStateOf<String?>(null)
     // Toplu aktarımda: kaçıncı dosya, adı ve okunamadığı için atlananlar
     var fileIndex        by mutableStateOf(0)
     var currentFile      by mutableStateOf<String?>(null)
@@ -60,6 +66,8 @@ class ReceiveUiState {
     var receiveStatus   by mutableStateOf("")
     var receiveSpeed    by mutableStateOf(0L)
     var activeSessionId by mutableStateOf<String?>(null)
+    /** Aktarım geçici, hızlı ağdan geliyor. */
+    var direct          by mutableStateOf(false)
     var errorDetail     by mutableStateOf<String?>(null)
     var showErrorDetail by mutableStateOf(false)
 

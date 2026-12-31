@@ -47,6 +47,18 @@ class TransferMathTest {
     }
 
     @Test
+    fun sanitizerDefusesDeviceNamesSystemFilesAndInvisibleCharacters() {
+        for (n in listOf("NUL", "con", "nul.txt", "COM1", "lpt¹.log", "CONOUT$", "aux .txt", "desktop.ini", "Autorun.inf"))
+            assertEquals("_$n", PathSanitizer.safeRelativePath(n, null))
+        assertEquals("klasor/_nul/a", PathSanitizer.safeRelativePath("a", "klasor/nul/a"))
+        assertEquals("_nul.p2p.meta_", PathSanitizer.safeRelativePath("nul.p2p.meta", null))   // iki kural birlikte
+        for (n in listOf("console.txt", "nuls", "com10.txt", "aux-kablo.jpg", "desktop.ini.txt", "a.nul"))
+            assertEquals(n, PathSanitizer.safeRelativePath(n, null))
+        for (c in listOf('\u00AD', '\u2060', '\u206A', '\u180E', '\u3164', '\u202E'))
+            assertEquals("a_b", PathSanitizer.safeRelativePath("a${c}b", null))
+    }
+
+    @Test
     fun metadataValidation() {
         val ok = testMetadata(testContent())
         assertNull(validateMetadata(ok))

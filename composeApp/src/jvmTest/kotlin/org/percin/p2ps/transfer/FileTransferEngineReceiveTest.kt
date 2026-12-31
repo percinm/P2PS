@@ -111,13 +111,13 @@ class FileTransferEngineReceiveTest {
             val content = testContent()
             val e = engine(code = "4242")
             e.withUser(true) {
-                val bad = e.acceptTransfer(request(content, auth = "yanlis"), newTempDir().toString())
+                val bad = e.acceptTransfer(request(content, auth = "yanlis"), newTempDir().toString(), encrypted = true)
                 assertFalse(bad.accepted)
-                val none = e.acceptTransfer(request(content), newTempDir().toString())
+                val none = e.acceptTransfer(request(content), newTempDir().toString(), encrypted = true)
                 assertFalse(none.accepted)
                 val good = e.acceptTransfer(
                     request(content, auth = pairingAuthToken("4242", "sender", testMetadata(content).id)),
-                    newTempDir().toString()
+                    newTempDir().toString(), encrypted = true
                 )
                 assertTrue(good.accepted, good.reason)
             }

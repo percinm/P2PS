@@ -9,6 +9,7 @@ import okio.FileSystem
 import okio.Path
 import okio.buffer
 import org.percin.p2ps.model.FileMetadata
+import org.percin.p2ps.platform.markAsReceived
 import kotlin.time.TimeSource
 
 /** Bir parça yazıldıktan sonra motorun UI'a neyi bildireceğini söyler. */
@@ -156,6 +157,7 @@ internal class ReceiverSession(
     suspend fun finish(): Path = mutex.withLock {
         if (isSmall) unsynced.clear() else handle?.let { sync(it) }
         closeInternal()
+        markAsReceived(partPath.toString())   // adını almadan önce: dosya hiçbir an işaretsiz görünmesin
         val name = try {
             freeName(targetPath) { !fileSystem.exists(it) }   // bu arada aynı adda dosya oluşmuş olabilir
                 .also { fileSystem.atomicMove(partPath, it) }
