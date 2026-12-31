@@ -61,6 +61,9 @@ kotlin {
             implementation(libs.kotlinx.serialization.json)
             implementation(libs.kotlinx.coroutines.core)
             implementation(libs.okio)
+            implementation(libs.cryptography.core)
+            implementation(libs.cryptography.random)
+            implementation(libs.cryptography.provider.optimal)   // JVM/Android: JDK, iOS: CryptoKit
         }
 
         androidMain.dependencies {
@@ -94,7 +97,19 @@ compose.desktop {
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Deb)
             packageName = "org.percin.p2ps"
             packageVersion = "1.0.0"
-            windows { iconFile.set(project.file("icons/p2ps.ico")) }
+            // Paketteki Java'ya eklenir; liste: ./gradlew :composeApp:suggestRuntimeModules
+            // jdk.crypto.ec o listede çıkmaz ama şifreli gönderimin anahtar değişimi için şarttır.
+            modules("java.instrument", "java.management", "java.prefs", "jdk.unsupported", "jdk.crypto.ec")
+            windows {
+                iconFile.set(project.file("icons/p2ps.ico"))
+                packageName = "P2PS"
+                perUserInstall = true   // yönetici izni istemez
+                menu = true
+                menuGroup = "P2PS"
+                shortcut = true
+                // Değiştirilmemeli: yeni sürüm eskisinin üzerine bu kimlikle kurulur.
+                upgradeUuid = "71e59ccf-6359-4742-84ee-634dc3d14c85"
+            }
             macOS { iconFile.set(project.file("icons/p2ps.icns")) }
             linux { iconFile.set(project.file("icons/p2ps.png")) }
         }

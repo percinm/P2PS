@@ -2,6 +2,7 @@ package org.percin.p2ps.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -11,6 +12,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -120,12 +122,31 @@ internal fun Notice(title: String, detail: String? = null, isError: Boolean = tr
 internal fun StatusNotice(status: String, detail: String?) =
     Notice(plainStatus(status), detail, isError = status.startsWith("❌"))
 
-/** Yuvarlak köşeli zemin üstünde büyük simge. */
-/** Trafik şifrelenmediği için gönderme, onay ve ayarlar ekranlarında gösterilir. */
+/** Başlık, açıklama ve anahtar; satırın tamamına dokunulabilir. */
 @Composable
-internal fun SharedNetworkWarning(modifier: Modifier = Modifier) =
-    Body("Dosyalar şifrelenmeden gider. Kafe, otel, okul gibi ortak ağlarda kullanmayın.", modifier, size = 14.sp)
+internal fun SwitchRow(title: String, help: String, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(P2PColors.Card)
+            .toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = onChange)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        Arrangement.spacedBy(12.dp), Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Strong(title, size = 16.sp)
+            Body(help, size = 13.sp)
+        }
+        Switch(
+            checked, onCheckedChange = null, enabled = enabled,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color.White, checkedTrackColor = P2PColors.Green,
+                disabledCheckedThumbColor = Color.White, disabledCheckedTrackColor = P2PColors.Green,
+                uncheckedThumbColor = P2PColors.Muted, uncheckedTrackColor = P2PColors.Soft, uncheckedBorderColor = P2PColors.Muted
+            )
+        )
+    }
+}
 
+/** Yuvarlak köşeli zemin üstünde büyük simge. */
 @Composable
 internal fun IconTile(icon: ImageVector, size: Dp, corner: Dp, iconSize: Dp, container: Color = P2PColors.Lime, tint: Color = P2PColors.OnLime) {
     Box(Modifier.size(size).background(container, RoundedCornerShape(corner)), contentAlignment = Alignment.Center) {

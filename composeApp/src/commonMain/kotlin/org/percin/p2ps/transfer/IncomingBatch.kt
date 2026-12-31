@@ -9,6 +9,8 @@ import kotlin.time.TimeSource
 class IncomingRequest(
     val requesterId: String,
     val files: List<BatchEntry>,
+    /** Gönderen cihaz doğrulandı ve dosyalar şifreli gelecek. */
+    val encrypted: Boolean = false,
     val answer: CompletableDeferred<Boolean> = CompletableDeferred()
 ) {
     val title: String = titleFor(files.map { it.path })
@@ -30,7 +32,8 @@ internal class IncomingBatch(
     val id: String,
     val requesterId: String,
     val downloadDir: String,
-    files: List<BatchEntry>
+    files: List<BatchEntry>,
+    val encrypted: Boolean = false
 ) {
     val fileCount = files.size
     private val totalBytes = files.sumOf { it.size }

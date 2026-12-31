@@ -25,7 +25,9 @@ data class PendingTransfer(
     val folder: String? = null,
     val files: List<PickedFile>? = null,
     /** Yaklaşık giden bayt; yalnızca ekranda gösterilir. */
-    val sentBytes: Long = 0L
+    val sentBytes: Long = 0L,
+    /** Şifreli başlayan aktarım şifresiz sürdürülmez. */
+    val encrypted: Boolean = false
 ) {
     val isBatch: Boolean get() = folder != null || files != null
 

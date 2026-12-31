@@ -185,7 +185,10 @@ internal fun IncomingRequestScreen(
                             }
                         }
                         Body("Yalnızca tanıdığınız cihazlardan gelen dosyaları kabul edin.")
-                        SharedNetworkWarning()
+                        Body(
+                            if (request.encrypted) "Şifreli gönderim: cihaz doğrulandı, ağdaki başkaları dosyayı göremez."
+                            else "Şifresiz gönderim: dosya ağda açık gider, gönderenin adı da doğrulanmadı."
+                        )
                         if (many) Title("Dosyalar", size = 20.sp)
                     }
                 }

@@ -84,6 +84,13 @@ fun P2PScreen(vm: DiscoveryViewModel, selfInfo: SelfInfo, transferEngine: FileTr
         )
     }
 
+    // Uygulama arka plandayken izlenmez; o sırada gelen doğrulama isteği karşı tarafa açıklamayla reddedilir.
+    val prompt = vm.pairingPrompts.current.collectAsStateWithLifecycle().value
+    if (prompt != null) {
+        key(prompt) { PairingScreen(prompt) { prompt.answer.complete(it) } }
+        return
+    }
+
     val request = receiveState.pendingRequest
     // İstek ekranı çerçevenin üstüne binmez, yerine geçer: alttaki düğmelere dokunulamaz.
     if (request == null) AppFrame(page, selfInfo, onPage = { page = it }) { wide ->
@@ -96,14 +103,15 @@ fun P2PScreen(vm: DiscoveryViewModel, selfInfo: SelfInfo, transferEngine: FileTr
                 transferEngine?.cancelTransfer(sessionId)
                 receiveState.fail(CANCELLED_BY_USER)
             }
-            Page.SETTINGS -> SettingsPage(settings)
+            Page.SETTINGS -> SettingsPage(settings, vm.trust, vm.sendUiState.alwaysEncrypt, vm::setAlwaysEncrypt)
         }
     }
 
     if (request != null) {
         key(request) {
             IncomingRequestScreen(
-                senderName = peers.firstOrNull { it.id == request.requesterId }?.name,
+                senderName = (if (request.encrypted) vm.trust.find(request.requesterId)?.name else null)
+                    ?: peers.firstOrNull { it.id == request.requesterId }?.name,
                 request = request, downloadDir = downloadDir
             ) { accepted ->
                 receiveState.pendingRequest = null

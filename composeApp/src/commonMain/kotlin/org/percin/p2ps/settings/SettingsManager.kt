@@ -36,4 +36,14 @@ class SettingsManager(private val store: SettingsStore = createSettingsStore()) 
     /** Yarım kalanların giden baytları; sık değiştiği için uzun listeden ayrı tutulur. */
     fun getPendingSentJson(): String? = read("pending_sent")
     fun setPendingSentJson(json: String) = store.put("pending_sent", json)
+
+    /** Açıksa dosyalar yalnızca şifreli gönderilir ve şifresiz istekler reddedilir. */
+    fun getAlwaysEncrypt(): Boolean = read("always_encrypt") == "1"
+    fun setAlwaysEncrypt(on: Boolean) = store.put("always_encrypt", if (on) "1" else "")
+
+    /** Bu cihazın kalıcı anahtarı ve doğrulanmış cihazlar (bkz. TrustStore). */
+    fun getIdentityKey(): String? = read("identity_key")
+    fun setIdentityKey(value: String) = store.put("identity_key", value)
+    fun getTrustedPeersJson(): String? = read("trusted_peers")
+    fun setTrustedPeersJson(json: String) = store.put("trusted_peers", json)
 }

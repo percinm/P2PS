@@ -9,23 +9,36 @@ import io.ktor.server.plugins.contentnegotiation.*
 import io.ktor.server.request.*
 import io.ktor.server.response.*
 import io.ktor.server.routing.*
+import io.ktor.utils.io.ByteReadChannel
 import io.ktor.utils.io.discard
+import io.ktor.utils.io.readBuffer
+import kotlinx.io.readByteArray
 import org.percin.p2ps.P2PConfig
 import org.percin.p2ps.getPlatform
 import org.percin.p2ps.model.*
 import org.percin.p2ps.network.readAtMost
 import org.percin.p2ps.network.sharedJson
+import org.percin.p2ps.secure.RpcFrame
+import org.percin.p2ps.secure.RpcHeader
+import org.percin.p2ps.secure.SecureException
+import org.percin.p2ps.secure.SecureServer
+import org.percin.p2ps.secure.decodeJson
+import org.percin.p2ps.secure.encodeJson
 
 class P2PServer(
     private val selfId: String,
     private val selfName: String,
-    private val port: Int
+    private val port: Int,
+    /** null ise cihaz yalnızca şifresiz protokolü konuşur. */
+    private val secure: SecureServer? = null
 ) {
+    init { secure?.dispatch = ::dispatchSecure }
+
     private var engine: EmbeddedServer<CIOApplicationEngine, CIOApplicationEngine.Configuration>? = null
 
-    /** [host]: isteğin geldiği IP adresi. */
-    var onTransferRequest: (suspend (req: TransferStartRequest, host: String) -> TransferStartResponse)? = null
-    var onBatchRequest: (suspend (req: BatchStartRequest, host: String) -> BatchStartResponse)? = null
+    /** [host]: isteğin geldiği IP adresi. [encrypted]: istek doğrulanmış bir cihazdan şifreli kanalla geldi. */
+    var onTransferRequest: (suspend (req: TransferStartRequest, host: String, encrypted: Boolean) -> TransferStartResponse)? = null
+    var onBatchRequest: (suspend (req: BatchStartRequest, host: String, encrypted: Boolean) -> BatchStartResponse)? = null
     var onBatchFinish: (suspend (batchId: String) -> Unit)? = null
     var onChunkReceived: (suspend (sessionId: String, chunkIndex: Int, data: ByteArray, sha256: String?) -> ChunkAck)? = null
     /** Parça gövdesi okunmadan önce sorulur; bilinmeyen oturumun gövdesi belleğe alınmaz. */
@@ -43,10 +56,54 @@ class P2PServer(
     fun stop() {
         engine?.stop(1000, 2000)
         engine = null
+        secure?.shutdown()
+    }
+
+    /** Şifresi çözülmüş isteği, düz HTTP'dekiyle aynı işleyicilere iletir. */
+    private suspend fun dispatchSecure(header: RpcHeader, body: ByteArray, senderId: String, host: String): ByteArray {
+        fun <T : Any> T?.orUnsupported(): T = this ?: throw SecureException("Desteklenmiyor")
+        // Kimlik el sıkışmada kanıtlandı; isteğin içindeki kimlik ondan farklı olamaz.
+        fun checkSender(id: String) { if (id != senderId) throw SecureException("Cihaz kimliği uyuşmuyor") }
+        return when (header.op) {
+            RpcHeader.START -> {
+                val req = decodeJson<TransferStartRequest>(body)
+                checkSender(req.requesterId)
+                encodeJson(onTransferRequest.orUnsupported()(req, host, true))
+            }
+            RpcHeader.BATCH -> {
+                if (body.size > P2PConfig.MAX_BATCH_BODY) throw SecureException("Dosya listesi çok uzun. Dosyaları birkaç seferde gönderin.")
+                val req = decodeJson<BatchStartRequest>(body)
+                checkSender(req.requesterId)
+                encodeJson(onBatchRequest.orUnsupported()(req, host, true))
+            }
+            RpcHeader.CHUNK -> encodeJson(onChunkReceived.orUnsupported()(header.id, header.index, body, header.sha))
+            RpcHeader.FINISH -> { onBatchFinish?.invoke(header.id); ByteArray(0) }
+            RpcHeader.CANCEL -> { onTransferCancel?.invoke(header.id); ByteArray(0) }
+            else -> throw SecureException("Desteklenmiyor")
+        }
+    }
+
+    private fun Route.secureRoutes(secure: SecureServer) {
+        fun step(path: String, handle: suspend (ByteReadChannel, String) -> ByteArray?) = post("/secure/$path") {
+            // Content-Type denetimi, web sayfalarının tarayıcı üzerinden istek göndermesini engeller.
+            if (!call.request.contentType().match(ContentType.Application.OctetStream)) {
+                return@post call.respond(HttpStatusCode.UnsupportedMediaType, "")
+            }
+            val reply = handle(call.receiveChannel(), call.request.local.remoteAddress)
+            if (reply == null) call.respond(HttpStatusCode.Forbidden, "")
+            else call.respondBytes(reply, ContentType.Application.OctetStream)
+        }
+        step("hello") { body, host -> body.readAtMost(1024)?.let { secure.hello(it, host) } }
+        step("auth") { body, _ -> body.readAtMost(4096)?.let { secure.auth(it) } }
+        step("rpc") { body, _ ->
+            val id = body.readBuffer(RpcFrame.ID_SIZE).readByteArray()
+            if (secure.isKnown(id)) body.readAtMost(RpcFrame.MAX_PACKET)?.let { secure.rpc(id, it) } else null
+        }
     }
 
     private fun Application.configureRoutes() {
         routing {
+            if (secure != null) secureRoutes(secure)
             get("/ping") {
                 call.respond(HttpStatusCode.OK, PingResponse(id = selfId, name = selfName, platform = getPlatform().name, port = port))
             }
@@ -57,7 +114,7 @@ class P2PServer(
                     call.respond(TransferStartResponse("", accepted = false, reason = "Desteklenmiyor"))
                     return@post
                 }
-                call.respond(handler(req, call.request.local.remoteAddress))
+                call.respond(handler(req, call.request.local.remoteAddress, false))
             }
             post("/batch/start") {
                 val req = call.receiveLimitedJson<BatchStartRequest>(P2PConfig.MAX_BATCH_BODY) ?: return@post
@@ -66,7 +123,7 @@ class P2PServer(
                     call.respond(BatchStartResponse("", accepted = false, reason = "Desteklenmiyor"))
                     return@post
                 }
-                call.respond(handler(req, call.request.local.remoteAddress))
+                call.respond(handler(req, call.request.local.remoteAddress, false))
             }
             post("/batch/{batchId}/finish") {
                 val batchId = call.parameters["batchId"] ?: return@post call.respond(HttpStatusCode.BadRequest, "batchId gerekli")

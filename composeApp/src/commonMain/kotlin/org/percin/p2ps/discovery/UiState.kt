@@ -24,6 +24,9 @@ class SendUiState {
     var isTransferring   by mutableStateOf(false)
     var selection        by mutableStateOf<Selection?>(null)
     var isScanning       by mutableStateOf(false)
+    /** Kullanıcının bu gönderim için seçimi; [alwaysEncrypt] açıksa önemsizdir. */
+    var encrypt          by mutableStateOf(false)
+    var alwaysEncrypt    by mutableStateOf(false)
     // Toplu aktarımda: kaçıncı dosya, adı ve okunamadığı için atlananlar
     var fileIndex        by mutableStateOf(0)
     var currentFile      by mutableStateOf<String?>(null)

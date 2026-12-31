@@ -104,7 +104,17 @@ private fun SendButton(state: SendUiState, onSend: () -> Unit) {
         state.selectedPeer == null -> "Cihaz seçin"
         else -> "Gönder"
     }
-    SharedNetworkWarning(Modifier.padding(start = 4.dp, top = 12.dp))
+    val always = state.alwaysEncrypt
+    Spacer(Modifier.height(12.dp))
+    SwitchRow(
+        "Şifreli gönder",
+        when {
+            always -> "Ayarlarda her zaman açık."
+            state.encrypt -> "Ağdaki başkaları dosyayı göremez."
+            else -> "Kapalı. Kafe, otel, okul gibi ortak ağlarda açın."
+        },
+        checked = always || state.encrypt, enabled = !always
+    ) { state.encrypt = it }
     BigButton(
         label, onSend, Modifier.fillMaxWidth().padding(top = 12.dp),
         enabled = !state.isScanning && state.selection != null && state.selectedPeer != null

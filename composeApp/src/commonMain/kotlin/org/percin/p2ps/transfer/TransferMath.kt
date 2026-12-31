@@ -54,6 +54,10 @@ object PathSanitizer {
      */
     private val reservedSuffixes = listOf(META_SUFFIX, PART_SUFFIX)
 
+    /** Karşı cihazın bildirdiği adı ekranda gösterilebilir hale getirir. */
+    fun displayName(raw: String): String =
+        raw.filterNot { it.code < 32 || isDeceptive(it) }.trim().take(64).ifEmpty { "Adsız cihaz" }
+
     private fun cleanSegment(raw: String): String? {
         val s = raw.trim()
         if (s.isEmpty() || s.all { it == '.' }) return null

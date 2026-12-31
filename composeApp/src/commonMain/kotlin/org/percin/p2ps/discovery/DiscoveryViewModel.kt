@@ -21,6 +21,10 @@ import org.percin.p2ps.network.createHttpClient
 import org.percin.p2ps.picker.PickedFile
 import org.percin.p2ps.picker.refreshPickedFile
 import org.percin.p2ps.picker.scanFolder
+import org.percin.p2ps.secure.PairingPrompts
+import org.percin.p2ps.secure.SecureClient
+import org.percin.p2ps.secure.SecureServer
+import org.percin.p2ps.secure.TrustStore
 import org.percin.p2ps.server.P2PServer
 import org.percin.p2ps.settings.SettingsManager
 import org.percin.p2ps.transfer.FileTransferEngine
@@ -51,6 +55,10 @@ class DiscoveryViewModel(
     private val appData = appDataDir.toPath()
     private val sentLog = SentLog(appData)
 
+    /** Doğrulanmış cihazlar ve ekranda gösterilecek doğrulama kodu. */
+    val trust = TrustStore(settings)
+    val pairingPrompts = PairingPrompts()
+
     private var server: P2PServer? = null
     internal var discoveryService: PeerDiscoveryService? = null
         private set
@@ -79,6 +87,7 @@ class DiscoveryViewModel(
     init {
         _pending.value = pendingStore.all()
         sentLog.keepOnly(_pending.value)
+        sendUiState.alwaysEncrypt = settings.getAlwaysEncrypt()
 
         viewModelScope.launch {
             val deviceId   = generateDeviceId()
@@ -96,13 +105,15 @@ class DiscoveryViewModel(
                 api = api,
                 selfId = deviceId,
                 partials = PartialStore(appData / "partials.json"),
+                secureClient = SecureClient(httpClient, trust, deviceId, deviceName, pairingPrompts),
+                requireEncryption = { settings.getAlwaysEncrypt() },
                 pairingCodeProvider = { settings.getPairingCode() }
             )
 
-            val srv = P2PServer(selfId = deviceId, selfName = deviceName, port = P2PConfig.HTTP_PORT)
+            val srv = P2PServer(selfId = deviceId, selfName = deviceName, port = P2PConfig.HTTP_PORT, secure = SecureServer(trust, deviceId, deviceName, pairingPrompts))
 
-            srv.onTransferRequest = { req, host -> engine.acceptTransfer(req, settings.getDownloadDirectory(), host) }
-            srv.onBatchRequest = { req, host -> engine.acceptBatch(req, settings.getDownloadDirectory(), host) }
+            srv.onTransferRequest = { req, host, encrypted -> engine.acceptTransfer(req, settings.getDownloadDirectory(), host, encrypted) }
+            srv.onBatchRequest = { req, host, encrypted -> engine.acceptBatch(req, settings.getDownloadDirectory(), host, encrypted) }
             srv.onBatchFinish = { batchId -> engine.finishBatch(batchId) }
             srv.onChunkReceived = { sessionId, index, data, sha ->
                 engine.receiveChunk(sessionId, index, data, sha)
@@ -196,6 +207,11 @@ class DiscoveryViewModel(
         }
     }
 
+    fun setAlwaysEncrypt(on: Boolean) {
+        settings.setAlwaysEncrypt(on)
+        sendUiState.alwaysEncrypt = on
+    }
+
     // ── Gönderme ─────────────────────────────────────────────────────────────
 
     /** Seçimi seçili cihaza gönderir. Bitene kadar "yarım kalanlar" kaydında durur. */
@@ -210,6 +226,9 @@ class DiscoveryViewModel(
         if (state.isTransferring || state.isScanning) return
 
         val title = selection.title
+        // Şifreli başlayan aktarım, kullanıcı fark etmeden şifresiz sürdürülmez.
+        if (resumed?.encrypted == true) state.encrypt = true
+        val encrypt = state.encrypt || state.alwaysEncrypt
         state.transferProgress = 0f
         state.isTransferring = true
         state.transferStatus = "Hazırlanıyor..."
@@ -253,12 +272,12 @@ class DiscoveryViewModel(
                             fileId = meta.id, peerId = peer.id, peerName = peer.name,
                             name = file.name, size = file.size, mimeType = file.mimeType,
                             absolutePath = file.absolutePath, uri = file.uri, relativePath = file.relativePath,
-                            sentBytes = sentBytesOf(meta.id, peer.id)
+                            sentBytes = sentBytesOf(meta.id, peer.id), encrypted = encrypt
                         )
                     )
                     pendingId = meta.id
                     state.transferStatus = "Bağlanılıyor..."
-                    engine.sendFile(peer, meta, file, onProgress)
+                    engine.sendFile(peer, meta, file, encrypt, onProgress)
                     removePending(meta.id, peer.id)
                 } else {
                     val key = selection.batchKey!!
@@ -270,7 +289,7 @@ class DiscoveryViewModel(
                             fileId = key, peerId = peer.id, peerName = peer.name,
                             name = title, size = selection.totalSize, mimeType = "",
                             folder = selection.folder, files = selection.files.takeIf { selection.folder == null },
-                            sentBytes = selection.files.sumOf { if (it in sent) it.size else 0L }
+                            sentBytes = selection.files.sumOf { if (it in sent) it.size else 0L }, encrypted = encrypt
                         )
                     )
                     pendingId = key
@@ -279,6 +298,7 @@ class DiscoveryViewModel(
                         peer, selection.files,
                         isSent = { it in sent },
                         onFileSent = { sentLog.add(key, peer.id, listOf(it)) },
+                        encrypt = encrypt,
                         onProgress = onProgress
                     )
                     removePending(key, peer.id)
@@ -315,6 +335,7 @@ class DiscoveryViewModel(
         if (state.isTransferring || state.isScanning) return
         val ready = {
             state.selectedPeer = _peers.value.firstOrNull { it.id == item.peerId && it.isOnline }
+            if (item.encrypted) state.encrypt = true
             if (state.selectedPeer != null) startSend(item)
             else state.transferStatus = "${item.peerName} şu an çevrimdışı. Cihaz görününce seçip Gönder'e basın, kaldığı yerden devam eder"
         }

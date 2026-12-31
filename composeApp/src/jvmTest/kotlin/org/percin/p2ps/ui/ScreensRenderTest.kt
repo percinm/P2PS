@@ -18,8 +18,11 @@ import org.percin.p2ps.model.BatchEntry
 import org.percin.p2ps.model.Peer
 import org.percin.p2ps.picker.PickedFile
 import org.percin.p2ps.picker.toBatchEntry
+import org.percin.p2ps.secure.PairingPrompt
+import org.percin.p2ps.secure.TrustStore
 import org.percin.p2ps.settings.SettingsManager
 import org.percin.p2ps.transfer.IncomingRequest
+import org.percin.p2ps.transfer.MemoryStore
 import org.percin.p2ps.transfer.PartialFile
 import org.percin.p2ps.transfer.PendingTransfer
 import org.percin.p2ps.transfer.Selection
@@ -125,8 +128,18 @@ class ScreensRenderTest {
 
     @Test
     fun settingsScreen() {
-        shot("ayarlar-dar") { AppFrame(Page.SETTINGS, self, {}) { SettingsPage(SettingsManager()) } }
-        shot("ayarlar-genis", true) { AppFrame(Page.SETTINGS, self, {}) { SettingsPage(SettingsManager()) } }
+        val settings = SettingsManager(MemoryStore())
+        val trust = TrustStore(settings).apply { add("1", "Salon bilgisayarı", ByteArray(65)); add("2", "Ayşe iPhone", ByteArray(65)) }
+        shot("ayarlar-dar") { AppFrame(Page.SETTINGS, self, {}) { SettingsPage(settings, trust, true) {} } }
+        shot("ayarlar-genis", true) { AppFrame(Page.SETTINGS, self, {}) { SettingsPage(settings, TrustStore(SettingsManager(MemoryStore())), false) {} } }
+    }
+
+    @Test
+    fun encryptionScreens() {
+        for (wide in listOf(false, true)) shot("dogrulama-${if (wide) "genis" else "dar"}", wide) { PairingScreen(PairingPrompt("482913", "Salon bilgisayarı")) {} }
+        send("gonder-sifreli-dar", false) { selection = one; selectedPeer = peers[0]; encrypt = true }
+        send("gonder-hep-sifreli-dar", false) { selection = one; selectedPeer = peers[0]; alwaysEncrypt = true }
+        shot("istek-sifreli-dar") { IncomingRequestScreen("Salon bilgisayarı", IncomingRequest("1", listOf(BatchEntry("sunum.pdf", 13_000_000)), encrypted = true), "/storage/emulated/0/Download/P2PS") {} }
     }
 
     /** Yazı / zemin çiftleri iki temada da WCAG AA (4,5:1) sınırını geçmeli. */

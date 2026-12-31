@@ -18,7 +18,7 @@ class P2PServerLimitsTest {
     private val server = P2PServer("id", "ad", port).apply {
         onSessionCheck = { it == "bilinen" }
         onChunkReceived = { _, i, data, _ -> received.set(data.size); ChunkAck(i, true) }
-        onTransferRequest = { _, _ -> starts.incrementAndGet(); TransferStartResponse("s", true) }
+        onTransferRequest = { _, _, _ -> starts.incrementAndGet(); TransferStartResponse("s", true) }
         start()
     }
 

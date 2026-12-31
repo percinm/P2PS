@@ -17,10 +17,11 @@ Android, Windows, macOS ve Linux için tek kod tabanıyla, Kotlin Multiplatform 
 - **Kaldığı yerden devam eder.** Bağlantı kopsa ya da uygulama kapansa bile gönderim sürdürülebilir. Klasör bu arada değiştiyse yalnızca yeni, değişen ve eksik dosyalar gider.
 - **Dosyaları bozmaz.** Her parça SHA-256 ile doğrulanır. Var olan bir dosyanın üzerine yazılmaz, yenisi `ad (1).uzantı` olarak kaydedilir.
 - **Onaysız dosya almaz.** Her aktarımı alıcı onaylar. İsteğe bağlı eşleştirme koduyla tanımadığınız cihazların istekleri baştan reddedilir.
+- **İsterseniz şifreli gönderir.** Dosyanın içeriği, adı ve istekler şifrelenir. İki cihaz ilk seferde ekrandaki 6 haneli kod karşılaştırılarak doğrulanır, sonra bir daha sorulmaz.
 - **Açık ve koyu tema.**
 
 > [!WARNING]
-> Dosyalar ağda **şifrelenmeden** gönderilir. P2PS'yi yalnızca ev veya iş yeri gibi güvendiğiniz ağlarda kullanın, herkese açık Wi-Fi'da kullanmayın.
+> Şifreli gönderim **varsayılan olarak kapalıdır**. Kafe, otel, okul gibi ortak ağlarda gönderirken "Şifreli gönder"i açın. Ayarlardaki "Her zaman şifreli" seçilirse cihaz şifresiz dosya göndermez ve almaz.
 
 ## Platform durumu
 
@@ -78,6 +79,8 @@ Her cihaz hem küçük bir HTTP sunucusu hem de istemci çalıştırır.
 3. **Aktarım:** Dosya 512 KB'lık parçalar halinde, dört koldan gönderilir. Her parça alıcıda doğrulanır.
 4. **Bitiş:** Dosya tamamlanana kadar `.p2ppart` uzantısıyla durur, gerçek adını en son alır.
 
+**Şifreli gönderim:** Bağlantı [Noise Protocol](https://noiseprotocol.org/noise.html) XX el sıkışmasıyla (P-256, AES-256-GCM, SHA-256) kurulur; her aktarımın anahtarı yenidir. Doğrulanmış bir cihazın anahtarı değişirse gönderim durur. Karşı taraf şifrelemeyi desteklemiyorsa sessizce şifresize dönülmez. Şifreleme bağımsız bir denetimden geçmemiştir.
+
 Karşı cihazdan gelen dosya adları ve yollar güvenilmez kabul edilir: indirme klasörünün dışına çıkan yollar reddedilir, uzantıyı gizleyen karakterler temizlenir.
 
 ## Geliştirme
@@ -94,11 +97,12 @@ Karşı cihazdan gelen dosya adları ve yollar güvenilmez kabul edilir: indirme
 
 Testler gerçek HTTP bağlantısı üzerinden aktarım, kesinti ve devam etme senaryolarını da kapsar. Ekranların görüntüleri `composeApp/build/screens` klasörüne yazılır. Mimarinin ayrıntıları ve dikkat edilecek noktalar [CLAUDE.md](CLAUDE.md) dosyasındadır.
 
-**Kullanılanlar:** Kotlin Multiplatform, Compose Multiplatform, Ktor, Okio, kotlinx.serialization, kotlinx.coroutines.
+**Kullanılanlar:** Kotlin Multiplatform, Compose Multiplatform, Ktor, Okio, cryptography-kotlin, kotlinx.serialization, kotlinx.coroutines.
 
 ## Bilinen sınırlar
 
-- Trafik şifreli değildir.
+- Şifreli gönderim için iki cihazda da bu özelliği içeren sürüm olmalıdır.
+- Şifreli gönderimde de ağı izleyen biri hangi iki cihazın konuştuğunu, cihaz adlarını (keşif şifresizdir) ve yaklaşık veri miktarını görebilir.
 - Android 15 ve üzerinde sistem, arka plandaki aktarım servisine günde toplam 6 saat izin verir.
 - iOS'ta uygulama arka plana alınınca aktarım durur. Otomatik keşif için Apple'ın Multicast Networking izni gerekir, izin yoksa IP ile ekleme kullanılır.
 

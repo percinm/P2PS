@@ -5,12 +5,25 @@ import okio.Path.Companion.toPath
 import org.percin.p2ps.model.*
 import org.percin.p2ps.network.PeerApi
 import org.percin.p2ps.network.createHttpClient
+import org.percin.p2ps.secure.PairingPrompts
+import org.percin.p2ps.secure.SecureClient
+import org.percin.p2ps.secure.SecureServer
+import org.percin.p2ps.secure.TrustStore
 import org.percin.p2ps.server.P2PServer
+import org.percin.p2ps.settings.SettingsManager
+import org.percin.p2ps.settings.SettingsStore
 import java.io.File
 import java.net.ServerSocket
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.*
+
+/** Bellekte duran ayarlar; kullanıcının gerçek ayarlarına dokunulmaz. */
+class MemoryStore : SettingsStore {
+    private val map = java.util.concurrent.ConcurrentHashMap<String, String>()
+    override fun get(key: String) = map[key]
+    override fun put(key: String, value: String) { map[key] = value }
+}
 
 /** Gerçek HTTP sunucusuyla konuşan gönderici ve alıcı motor çifti. */
 abstract class TransferPairTest {
@@ -18,16 +31,24 @@ abstract class TransferPairTest {
     protected val port = ServerSocket(0).use { it.localPort }
     protected val peer = Peer("receiver", "Alıcı", "127.0.0.1", port, "test")
     protected val out = File(newTempDir().toString())
-    protected val sender = FileTransferEngine(PeerApi(client), "sender")
-    protected val receiver = FileTransferEngine(PeerApi(client), "receiver", sessionIdleTimeoutMs = 1_500, partials = PartialStore(File(out.parentFile, "kayit-$port/partials.json").path.toPath()))
+    protected val senderTrust = TrustStore(SettingsManager(MemoryStore()))
+    protected val receiverTrust = TrustStore(SettingsManager(MemoryStore()))
+    protected val senderCodes = PairingPrompts(timeoutMs = 5_000)
+    protected val receiverCodes = PairingPrompts(timeoutMs = 5_000)
+    @Volatile protected var senderAlways = false
+    @Volatile protected var receiverAlways = false
+    protected val sender = FileTransferEngine(
+        PeerApi(client), "sender", secureClient = SecureClient(client, senderTrust, "sender", "Gönderen", senderCodes), requireEncryption = { senderAlways }
+    )
+    protected val receiver = FileTransferEngine(PeerApi(client), "receiver", sessionIdleTimeoutMs = 1_500, requireEncryption = { receiverAlways }, partials = PartialStore(File(out.parentFile, "kayit-$port/partials.json").path.toPath()))
     protected val chunks = AtomicInteger()
     protected var beforeChunk: (Int) -> Unit = {}
     protected val prompts = CopyOnWriteArrayList<IncomingRequest>()
     protected val states = CopyOnWriteArrayList<TransferState>()
     protected val ui = CoroutineScope(Dispatchers.Default)
-    protected val server = P2PServer("receiver", "Alıcı", port).apply {
-        onTransferRequest = { r, h -> receiver.acceptTransfer(r, out.path, h) }
-        onBatchRequest = { r, h -> receiver.acceptBatch(r, out.path, h) }
+    protected val server = P2PServer("receiver", "Alıcı", port, SecureServer(receiverTrust, "receiver", "Alıcı", receiverCodes)).apply {
+        onTransferRequest = { r, h, e -> receiver.acceptTransfer(r, out.path, h, e) }
+        onBatchRequest = { r, h, e -> receiver.acceptBatch(r, out.path, h, e) }
         onBatchFinish = { receiver.finishBatch(it) }
         onSessionCheck = { receiver.isSessionKnown(it) }
         onTransferCancel = { receiver.handleRemoteCancel(it) }
